@@ -688,7 +688,7 @@ setInterval(syncMQTTListeners, 60000);
 // ==========================================
 // 5. Server Bootstrap
 // ==========================================
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 [ParQ Backend] Server running on http://localhost:${PORT}`);
   console.log(`📝 APIs ready at http://localhost:${PORT}/api/*`);
 });
