@@ -55,8 +55,11 @@ export default function ClientDetail() {
     }
   };
 
-  // Generate unique user dashboard link dynamically using port 5174
-  const userDashboardUrl = `${window.location.protocol}//${window.location.hostname}:5174/?clientId=${clientId}`;
+  // Generate unique user dashboard link dynamically
+  const userDashboardBase = import.meta.env.VITE_USER_DASHBOARD_URL 
+    ? import.meta.env.VITE_USER_DASHBOARD_URL.replace(/\/$/, '')
+    : `${window.location.protocol}//${window.location.hostname}:5174`;
+  const userDashboardUrl = `${userDashboardBase}/?clientId=${clientId}`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(userDashboardUrl);
