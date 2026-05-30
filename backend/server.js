@@ -76,6 +76,11 @@ const authMiddleware = async (req, res, next) => {
 app.use('/api', authMiddleware);
 
 
+// Healthcheck endpoint (Required for some Railway setups)
+app.get('/', (req, res) => {
+  res.status(200).send('ParQ Backend is running!');
+});
+
 // Global statistics KPI
 app.get('/api/stats', async (req, res) => {
   try {
