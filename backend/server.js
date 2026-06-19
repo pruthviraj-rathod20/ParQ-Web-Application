@@ -690,6 +690,28 @@ initMQTTListener();
 // Periodically sync topics every 60 seconds to catch changes in DB
 setInterval(syncMQTTListeners, 60000);
 
+// Periodically check for stale devices and mark them Inactive
+setInterval(async () => {
+  try {
+    const threshold = new Date(Date.now() - 2 * 60000).toISOString(); // 2 minutes ago
+    if (supabase) {
+      await supabase
+        .from('devices')
+        .update({ status: 'Inactive' })
+        .eq('status', 'Active')
+        .lt('last_ping', threshold);
+    } else {
+      mockDevices.forEach(d => {
+        if (d.status === 'Active' && d.last_ping && new Date(d.last_ping) < new Date(threshold)) {
+          d.status = 'Inactive';
+        }
+      });
+    }
+  } catch (err) {
+    console.error('❌ [Device Health Check Error]:', err.message);
+  }
+}, 60000);
+
 // ==========================================
 // 5. Server Bootstrap
 // ==========================================
