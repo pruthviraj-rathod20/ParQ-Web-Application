@@ -545,6 +545,26 @@ function initMQTTListener() {
       console.warn(`⚠️ [MQTT Dynamic Lookup Error] Defaulted to C-1001: ${err.message}`);
     }
     try {
+      // Check if the device was manually marked as 'Inactive' by the admin. 
+      // If so, we drop the payload and do not update the slot or re-activate the device.
+      let isDeviceInactive = false;
+      if (supabase) {
+        if (targetDeviceId) {
+          const { data: devCheck } = await supabase.from('devices').select('status').eq('id', targetDeviceId).maybeSingle();
+          if (devCheck && devCheck.status === 'Inactive') isDeviceInactive = true;
+        }
+      } else {
+        if (targetDeviceId) {
+          const matchDev = mockDevices.find(d => d.id === targetDeviceId);
+          if (matchDev && matchDev.status === 'Inactive') isDeviceInactive = true;
+        }
+      }
+
+      if (isDeviceInactive) {
+        console.log(`⛔ [MQTT] Ignored payload from Inactive device: ${targetDeviceId}`);
+        return;
+      }
+
       let data = {};
       try {
         data = JSON.parse(payload.toString());
@@ -689,28 +709,6 @@ initMQTTListener();
 
 // Periodically sync topics every 60 seconds to catch changes in DB
 setInterval(syncMQTTListeners, 60000);
-
-// Periodically check for stale devices and mark them Inactive
-setInterval(async () => {
-  try {
-    const threshold = new Date(Date.now() - 2 * 60000).toISOString(); // 2 minutes ago
-    if (supabase) {
-      await supabase
-        .from('devices')
-        .update({ status: 'Inactive' })
-        .eq('status', 'Active')
-        .lt('last_ping', threshold);
-    } else {
-      mockDevices.forEach(d => {
-        if (d.status === 'Active' && d.last_ping && new Date(d.last_ping) < new Date(threshold)) {
-          d.status = 'Inactive';
-        }
-      });
-    }
-  } catch (err) {
-    console.error('❌ [Device Health Check Error]:', err.message);
-  }
-}, 60000);
 
 // ==========================================
 // 5. Server Bootstrap
