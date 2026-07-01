@@ -1,7 +1,33 @@
-import React from 'react';
-import { Save, Shield, Bell, Palette } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Save, Shield, Bell, Palette, Check } from 'lucide-react';
 
 export default function Settings() {
+  const [theme, setTheme] = useState('system');
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    const savedTheme = localStorage.getItem('parq_theme');
+    if (savedTheme) {
+      setTheme(savedTheme);
+    }
+  }, []);
+
+  const handleThemeChange = (newTheme) => {
+    setTheme(newTheme);
+    localStorage.setItem('parq_theme', newTheme);
+    const isDark = newTheme === 'dark' || (newTheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  };
+
+  const handleSave = () => {
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
   return (
     <>
       <div className="page-header">
@@ -9,8 +35,8 @@ export default function Settings() {
           <h1 className="page-title">Settings</h1>
           <p className="page-subtitle">Configure global application preferences.</p>
         </div>
-        <button className="btn btn-primary">
-          <Save size={16} /> Save Changes
+        <button className="btn btn-primary" onClick={handleSave}>
+          {saved ? <><Check size={16} /> Saved</> : <><Save size={16} /> Save Changes</>}
         </button>
       </div>
 
@@ -53,7 +79,11 @@ export default function Settings() {
           </div>
           <div className="form-group">
             <label>Theme</label>
-            <select className="input-field" defaultValue="dark">
+            <select 
+              className="input-field" 
+              value={theme}
+              onChange={(e) => handleThemeChange(e.target.value)}
+            >
               <option value="dark">Dark Mode</option>
               <option value="light">Light Mode</option>
               <option value="system">System Default</option>
