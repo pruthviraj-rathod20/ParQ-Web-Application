@@ -574,32 +574,17 @@ export default function ClientDetail() {
 
         <div className="panel" style={{ flex: 2, marginBottom: 0 }}>
           <div className="panel-title">
-            <Radio size={16} /> Connection Settings
+            <Radio size={16} /> Live Monitor Control
           </div>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Broker URL</label>
-              <input 
-                className="input-field" 
-                value={broker} 
-                onChange={e => setBroker(e.target.value)} 
-              />
-            </div>
-            <div className="form-group">
-              <label>Base Topic</label>
-              <input 
-                className="input-field" 
-                value={topic} 
-                onChange={e => setTopic(e.target.value)} 
-              />
-            </div>
-          </div>
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1.5rem', lineHeight: '1.5' }}>
+            The parking monitor establishes a real-time connection to the global telemetry broker. You can force-disconnect this client's public dashboard if maintenance is required.
+          </p>
           <div className="form-row" style={{ marginBottom: 0 }}>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleSaveAndConnect} disabled={isLoading}>
-              {isLoading ? 'Connecting...' : 'Save & Connect'}
+            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleSaveAndConnect} disabled={isLoading || status === 'Connected'}>
+              {isLoading ? 'Connecting...' : status === 'Connected' ? 'Live Connection Active' : 'Activate Live Monitor'}
             </button>
-            <button className="btn btn-secondary" style={{ flex: 1 }} onClick={handleDisconnect}>
-              <LogOut size={16} /> Disconnect
+            <button className="btn btn-secondary" style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.2)' }} onClick={handleDisconnect} disabled={status === 'Disconnected'}>
+              Disconnect Monitor
             </button>
           </div>
         </div>

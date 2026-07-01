@@ -250,6 +250,10 @@ app.delete('/api/clients/:id', async (req, res) => {
 
   try {
     if (supabase) {
+      // 1. Unassign devices from this client
+      await supabase.from('devices').update({ client_id: null }).eq('client_id', id);
+      
+      // 2. Delete the client
       const { error } = await supabase.from('clients').delete().eq('id', id);
       if (error) throw error;
       
@@ -258,7 +262,10 @@ app.delete('/api/clients/:id', async (req, res) => {
       return res.json({ message: 'Client deleted successfully' });
     } else {
       mockClients = mockClients.filter(c => c.id !== id);
-      mockDevices = mockDevices.filter(d => d.client_id !== id);
+      // Unassign mock devices
+      mockDevices.forEach(d => {
+        if (d.client_id === id) d.client_id = null;
+      });
       delete mockSlots[id];
       return res.json({ message: 'Client deleted successfully' });
     }
