@@ -429,18 +429,11 @@ export default function Dashboard() {
                   <td>
                     <div style={{ display: 'flex', gap: '0.5rem' }}>
                       <button 
-                        className="btn-icon" 
-                        title="Edit Device"
+                        className="btn btn-secondary"
                         onClick={() => handleOpenEditModal(device)}
+                        title="Edit Device"
                       >
-                        <Edit2 size={16} />
-                      </button>
-                      <button 
-                        className="btn-icon btn-danger-text" 
-                        title="Delete Device"
-                        onClick={() => handleDeleteDevice(device.id)}
-                      >
-                        <Trash2 size={16} />
+                        <Settings size={16} />
                       </button>
                     </div>
                   </td>
@@ -480,19 +473,8 @@ export default function Dashboard() {
                   placeholder="e.g. DEV-1009"
                   value={formId}
                   onChange={e => setFormId(e.target.value)}
-                  disabled={!!editingDevice}
                   style={{ textTransform: 'uppercase' }}
                 />
-                {!editingDevice && formClientId && (
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.35rem', lineHeight: '1.4' }}>
-                    Recommended Format: <strong style={{ color: 'var(--primary-color)' }}>{`DEV-${formClientId.replace('C-', '')}-<SLOT_NUMBER>`}</strong> (e.g., <code>{`DEV-${formClientId.replace('C-', '')}-2`}</code> for slot2).
-                  </p>
-                )}
-                {!editingDevice && !formClientId && (
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.35rem', lineHeight: '1.4' }}>
-                    Device will be registered as <strong style={{ color: '#eab308' }}>Unassigned</strong>, ready for deployment to any client slot later.
-                  </p>
-                )}
               </div>
 
               <div className="form-group">
@@ -521,20 +503,7 @@ export default function Dashboard() {
                 </select>
               </div>
 
-              <div className="form-group">
-                <label>Assign to Client</label>
-                <select 
-                  className="filter-select"
-                  value={formClientId}
-                  onChange={e => setFormClientId(e.target.value)}
-                  style={{ width: '100%' }}
-                >
-                  <option value="">Unassigned (Global Pool)</option>
-                  {clients.map(c => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
+              {/* Assign to client removed as per request */}
 
               <div className="form-group">
                 <label>Initial Status</label>
