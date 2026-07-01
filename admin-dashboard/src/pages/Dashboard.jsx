@@ -10,7 +10,8 @@ import {
   Edit2, 
   Trash2, 
   X, 
-  ArrowUpRight 
+  ArrowUpRight,
+  Settings
 } from 'lucide-react';
 
 export default function Dashboard() {
