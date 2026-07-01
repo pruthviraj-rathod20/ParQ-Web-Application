@@ -11,44 +11,66 @@ export default function App() {
   
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
 
-  // Extract client ID from URL query parameters (default to C-1001)
+  // Extract token or fallback client ID from URL
   const urlParams = new URLSearchParams(window.location.search);
-  const clientId = urlParams.get('clientId') || 'C-1001';
+  const token = urlParams.get('token');
+  const fallbackClientId = urlParams.get('clientId') || 'C-1001';
+  
+  const [clientId, setClientId] = useState(token ? null : fallbackClientId);
+  const [isInitializing, setIsInitializing] = useState(token ? true : false);
 
-  // Load client metadata (e.g. Organization Name)
+  // Resolve token and load client metadata
   useEffect(() => {
     const fetchClientMeta = async () => {
-      try {
-        if (isSupabaseConfigured) {
-          const { data, error } = await supabase
-            .from('clients')
-            .select('*')
-            .eq('id', clientId)
-            .single();
-            
-          if (!error && data) {
+      if (token) {
+        try {
+          const baseUrl = API_URL.replace(/\/api$/, '');
+          const res = await fetch(`${baseUrl}/public/client/${token}`);
+          if (res.ok) {
+            const data = await res.json();
+            setClientId(data.id);
             setClientName(data.name);
           } else {
-            setClientName(clientId);
+            setStatus('Invalid Link');
           }
-        } else {
-          // Fallback to local storage if API is offline
-          const clientsData = localStorage.getItem('parq_clients');
-          if (clientsData) {
-            const clientList = JSON.parse(clientsData);
-            const match = clientList.find(c => c.id === clientId);
-            setClientName(match ? match.name : clientId);
-          } else {
-            setClientName(clientId);
-          }
+        } catch (err) {
+          setStatus('Connection Error');
+        } finally {
+          setIsInitializing(false);
         }
-      } catch (err) {
-        setClientName(clientId);
+      } else if (clientId) {
+        // Fallback backward compatibility for ?clientId=
+        try {
+          if (isSupabaseConfigured) {
+            const { data, error } = await supabase
+              .from('clients')
+              .select('*')
+              .eq('id', clientId)
+              .single();
+              
+            if (!error && data) {
+              setClientName(data.name);
+            } else {
+              setClientName(clientId);
+            }
+          } else {
+            const clientsData = localStorage.getItem('parq_clients');
+            if (clientsData) {
+              const clientList = JSON.parse(clientsData);
+              const match = clientList.find(c => c.id === clientId);
+              setClientName(match ? match.name : clientId);
+            } else {
+              setClientName(clientId);
+            }
+          }
+        } catch (err) {
+          setClientName(clientId);
+        }
       }
     };
 
     fetchClientMeta();
-  }, [clientId]);
+  }, [token, clientId, API_URL]);
 
   const nowTime = () => {
     return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -120,6 +142,8 @@ export default function App() {
 
   // Sync state from Supabase or localStorage on load
   useEffect(() => {
+    if (!clientId) return; // Wait until token is resolved
+
     if (isSupabaseConfigured) {
       setStatus('Live');
 
@@ -296,6 +320,14 @@ export default function App() {
           <h3 style={{ fontSize: '1.25rem', marginBottom: '0.5rem' }}>Connection Disconnected</h3>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', maxWidth: '450px', margin: '0 auto' }}>
             This live monitor has been disconnected by the system administrator. Connect in the Admin Dashboard to restart the feed.
+          </p>
+        </div>
+      ) : isInitializing ? (
+        <div className="empty-state" style={{ textAlign: 'center', padding: '4rem 2rem', background: 'var(--surface-color)', border: '1px solid var(--surface-border)', borderRadius: '16px' }}>
+          <Radio size={48} style={{ color: 'var(--primary-color)', marginBottom: '1.5rem', opacity: 0.8, animation: 'pulse 2s infinite' }} />
+          <h3 style={{ fontSize: '1.25rem', marginBottom: '0.5rem' }}>Authenticating Secure Link...</h3>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', maxWidth: '450px', margin: '0 auto' }}>
+            Please wait while we establish a secure connection to your dashboard.
           </p>
         </div>
       ) : totalSlots === 0 ? (

@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import mqtt from 'mqtt';
 import { createClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 
 dotenv.config();
 
@@ -71,6 +72,31 @@ const authMiddleware = async (req, res, next) => {
     return res.status(401).json({ error: 'Unauthorized: Token verification failed' });
   }
 };
+
+// Public endpoint to resolve a dashboard_token to a client ID
+app.get('/public/client/:token', async (req, res) => {
+  const { token } = req.params;
+  try {
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('clients')
+        .select('id, name')
+        .eq('dashboard_token', token)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!data) return res.status(404).json({ error: 'Invalid or expired token' });
+      
+      return res.json(data);
+    } else {
+      const match = mockClients.find(c => c.dashboard_token === token);
+      if (match) return res.json({ id: match.id, name: match.name });
+      return res.status(404).json({ error: 'Invalid or expired token' });
+    }
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 // Protect all /api routes
 app.use('/api', authMiddleware);
@@ -154,6 +180,10 @@ app.get('/api/clients', async (req, res) => {
   }
 });
 
+// GET Public Client by Token (Bypasses Auth)
+// We declare this BEFORE the authMiddleware so it's public. Wait, the authMiddleware is globally applied!
+// Let's check where authMiddleware is applied.
+
 // POST Client (Creation)
 app.post('/api/clients', async (req, res) => {
   const { id, name, email, phone, location, broker_url, topic, status } = req.body;
@@ -169,6 +199,7 @@ app.post('/api/clients', async (req, res) => {
       broker_url: broker_url || 'wss://broker.emqx.io:8084/mqtt',
       topic: topic || `parq/${id}/+/status`,
       status: status || 'Disconnected',
+      dashboard_token: crypto.randomUUID(),
       created_at: new Date().toISOString()
     };
 

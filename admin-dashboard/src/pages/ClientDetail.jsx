@@ -33,6 +33,7 @@ export default function ClientDetail() {
   const [topic, setTopic] = useState(`parq/${clientId}/+/status`);
   const [status, setStatus] = useState('Disconnected');
   const [client, setClient] = useState(null);
+  const [clientToken, setClientToken] = useState(null);
   const [slots, setSlots] = useState({});
   const [logs, setLogs] = useState([]);
   const [newSlotId, setNewSlotId] = useState('');
@@ -55,11 +56,13 @@ export default function ClientDetail() {
     }
   };
 
-  // Generate unique user dashboard link dynamically
+  // Generate unique user dashboard link dynamically using token
   const userDashboardBase = import.meta.env.VITE_USER_DASHBOARD_URL 
     ? import.meta.env.VITE_USER_DASHBOARD_URL.replace(/\/$/, '')
     : `${window.location.protocol}//${window.location.hostname}:5174`;
-  const userDashboardUrl = `${userDashboardBase}/?clientId=${clientId}`;
+  // Fallback to clientId if token is not yet loaded or doesn't exist
+  const queryParam = clientToken ? `?token=${clientToken}` : `?clientId=${clientId}`;
+  const userDashboardUrl = `${userDashboardBase}/${queryParam}`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(userDashboardUrl);
@@ -83,6 +86,9 @@ export default function ClientDetail() {
               setBroker(currentClient.broker_url || 'wss://broker.emqx.io:8084/mqtt');
               setTopic(currentClient.topic || `parq/${clientId}/+/status`);
               setStatus(currentClient.status || 'Disconnected');
+              if (currentClient.dashboard_token) {
+                setClientToken(currentClient.dashboard_token);
+              }
             }
           }
 
