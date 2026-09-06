@@ -7,6 +7,7 @@ import crypto from 'crypto';
 
 dotenv.config();
 
+// Loaded env variables to run on correct port
 const app = express();
 const PORT = process.env.PORT || 5001;
 
@@ -81,7 +82,7 @@ app.get('/public/client/:token', async (req, res) => {
       const { data, error } = await supabase
         .from('clients')
         .select('id, name')
-        .eq('dashboard_token', token)
+        .eq('id', token)
         .maybeSingle();
 
       if (error) throw error;
@@ -89,12 +90,26 @@ app.get('/public/client/:token', async (req, res) => {
       
       return res.json(data);
     } else {
-      const match = mockClients.find(c => c.dashboard_token === token);
+      const match = mockClients.find(c => c.dashboard_token === token || c.id === token);
       if (match) return res.json({ id: match.id, name: match.name });
       return res.status(404).json({ error: 'Invalid or expired token' });
     }
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Public endpoint for hardware devices/gateways to push telemetry via HTTP
+app.post('/public/telemetry', async (req, res) => {
+  try {
+    const result = await processIncomingTelemetry({
+      rawPayload: req.body,
+      source: 'HTTP'
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    console.error('❌ [HTTP Telemetry Error]:', error);
+    return res.status(500).json({ error: error.message });
   }
 });
 
@@ -160,6 +175,7 @@ app.get('/api/clients', async (req, res) => {
 
       const enrichedClients = clientsData.map(c => ({
         ...c,
+        dashboard_token: c.id, // Fallback to id as token since DB schema has no dashboard_token column
         slots: slotCounts[c.id] || 0
       }));
 
@@ -199,7 +215,6 @@ app.post('/api/clients', async (req, res) => {
       broker_url: broker_url || 'wss://broker.emqx.io:8084/mqtt',
       topic: topic || `parq/${id}/+/status`,
       status: status || 'Disconnected',
-      dashboard_token: crypto.randomUUID(),
       created_at: new Date().toISOString()
     };
 
@@ -210,10 +225,18 @@ app.post('/api/clients', async (req, res) => {
       // Update local MQTT listeners
       syncMQTTListeners();
 
-      return res.status(201).json(data[0]);
+      const created = {
+        ...data[0],
+        dashboard_token: data[0].id
+      };
+      return res.status(201).json(created);
     } else {
-      mockClients.unshift(newClient);
-      return res.status(201).json(newClient);
+      const mockWithToken = {
+        ...newClient,
+        dashboard_token: crypto.randomUUID()
+      };
+      mockClients.unshift(mockWithToken);
+      return res.status(201).json(mockWithToken);
     }
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -227,12 +250,17 @@ app.put('/api/clients/:id', async (req, res) => {
 
   try {
     if (supabase) {
-      const { data, error } = await supabase.from('clients').update(updateData).eq('id', id).select();
+      const { dashboard_token, ...safeUpdateData } = updateData;
+      const { data, error } = await supabase.from('clients').update(safeUpdateData).eq('id', id).select();
       if (error) throw error;
       
       syncMQTTListeners();
       
-      return res.json(data[0]);
+      const updated = {
+        ...data[0],
+        dashboard_token: data[0].id
+      };
+      return res.json(updated);
     } else {
       const idx = mockClients.findIndex(c => c.id === id);
       if (idx === -1) return res.status(404).json({ error: 'Client not found' });
@@ -510,10 +538,301 @@ app.delete('/api/slots/:id', async (req, res) => {
 
 
 // ==========================================
-// 4. Background MQTT Listener Daemon
+// 4. Background Telemetry Processor & MQTT Listener Daemon
 // ==========================================
 
-// Connect standard MQTT protocol for server (uses public EMQX tcp port 1883)
+/**
+ * Universal telemetry processor for both MQTT and HTTP inputs.
+ * Normalizes device status, resolves client & slot mapping, and synchronizes Supabase in real-time.
+ */
+async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT' }) {
+  // 1. Parse raw payload
+  let data = {};
+  if (typeof rawPayload === 'object' && rawPayload !== null && !Buffer.isBuffer(rawPayload)) {
+    data = rawPayload;
+  } else {
+    const strPayload = rawPayload ? rawPayload.toString().trim() : '';
+    try {
+      data = JSON.parse(strPayload);
+    } catch {
+      const rawNum = parseInt(strPayload, 10);
+      if (!isNaN(rawNum)) {
+        if (rawNum === 0 || rawNum === 1) {
+          data = { status: rawNum, label: rawNum === 1 ? 'Occupied' : 'Empty' };
+        } else {
+          // Likely a raw distance in mm
+          data = { distance: rawNum };
+        }
+      } else {
+        data = { raw: strPayload };
+      }
+    }
+  }
+
+  // 2. Extract potential identifiers from payload and topic
+  const payloadDevId = data.device_id || data.deviceId || data.id || data.sensor_id || null;
+  const payloadSlotId = data.slot_number || data.slot || data.slot_id || null;
+  const payloadClientId = data.client_id || data.clientId || null;
+
+  let topicClient = null;
+  let topicIdentifier = null;
+
+  if (topic) {
+    const parts = topic.split('/').filter(Boolean);
+    // Topic formats supported:
+    // - parq/<identifier>/status (length 3, e.g. parq/ESP32_PRO_01/status or parq/slot1/status)
+    // - parq/<clientId>/<identifier>/status (length 4, e.g. parq/C-1001/a1/status)
+    // - parq/<clientId>/<identifier> (length 3)
+    // - parq/<identifier> (length 2)
+    if (parts.length >= 4) {
+      topicClient = parts[1];
+      topicIdentifier = parts[2];
+    } else if (parts.length === 3) {
+      if (parts[2].toLowerCase() === 'status' || parts[2].toLowerCase() === 'data') {
+        topicIdentifier = parts[1];
+      } else {
+        topicClient = parts[1];
+        topicIdentifier = parts[2];
+      }
+    } else if (parts.length === 2) {
+      topicIdentifier = parts[1];
+    }
+  }
+
+  const candidateDevId = payloadDevId || topicIdentifier || null;
+  const candidateSlotId = payloadSlotId || (topicClient ? topicIdentifier : null);
+  const candidateClientId = payloadClientId || topicClient || null;
+
+  // 3. Status & Distance Normalization
+  // Evaluate Occupied vs Empty deterministically
+  const rawStatus = data.status !== undefined ? data.status : (data.occupied !== undefined ? data.occupied : null);
+  const rawLabel = String(data.label || data.state || '').trim().toLowerCase();
+
+  let numericDistance = NaN;
+  if (data.distance !== undefined && data.distance !== null && data.distance !== '—' && data.distance !== '') {
+    numericDistance = Number(data.distance);
+  }
+
+  let status = 0; // Default: Empty when no valid occupied trigger is found
+  let isOccupied = false;
+
+  if (
+    rawStatus === 1 ||
+    rawStatus === '1' ||
+    rawStatus === true ||
+    rawLabel === 'occupied' ||
+    (!isNaN(numericDistance) && numericDistance > 0 && numericDistance < 350)
+  ) {
+    isOccupied = true;
+    status = 1;
+  } else if (
+    rawStatus === 0 ||
+    rawStatus === '0' ||
+    rawStatus === false ||
+    rawLabel === 'empty' ||
+    (!isNaN(numericDistance) && numericDistance >= 350)
+  ) {
+    isOccupied = false;
+    status = 0;
+  } else {
+    // When no data / indeterminate data, status safely remains 0 (Empty)
+    status = 0;
+  }
+
+  const label = isOccupied ? 'Occupied' : 'Empty';
+  const distance = (!isNaN(numericDistance) && numericDistance > 0) ? String(Math.round(numericDistance)) : '—';
+  const timestamp = new Date().toISOString();
+
+  // 4. Resolve Device, Slot, and Client mapping in Database
+  let clientId = candidateClientId;
+  let trueSlotNumber = null;
+  let targetDeviceId = candidateDevId;
+
+  if (supabase) {
+    // Step A: Search for slot explicitly mapped to this device_id (case-insensitive)
+    if (candidateDevId) {
+      let slotQuery = supabase
+        .from('slots')
+        .select('client_id, slot_number, device_id')
+        .ilike('device_id', candidateDevId);
+
+      if (clientId) {
+        slotQuery = slotQuery.eq('client_id', clientId);
+      }
+
+      const { data: slotByDev, error: sErr } = await slotQuery.maybeSingle();
+      if (!sErr && slotByDev) {
+        clientId = slotByDev.client_id;
+        trueSlotNumber = slotByDev.slot_number;
+        targetDeviceId = slotByDev.device_id;
+      }
+    }
+
+    // Step B: If not resolved via device_id in slots, check devices table
+    if (!trueSlotNumber && candidateDevId) {
+      const { data: devRecord, error: dErr } = await supabase
+        .from('devices')
+        .select('id, client_id, status')
+        .ilike('id', candidateDevId)
+        .maybeSingle();
+
+      if (!dErr && devRecord) {
+        targetDeviceId = devRecord.id;
+        if (devRecord.client_id) {
+          clientId = devRecord.client_id;
+        }
+
+        // Try to find any slot associated with this device or client
+        if (clientId) {
+          const { data: clientSlots } = await supabase
+            .from('slots')
+            .select('slot_number, device_id')
+            .eq('client_id', clientId);
+
+          if (clientSlots && clientSlots.length > 0) {
+            const exactDevMatch = clientSlots.find(s => s.device_id && s.device_id.toLowerCase() === candidateDevId.toLowerCase());
+            if (exactDevMatch) {
+              trueSlotNumber = exactDevMatch.slot_number;
+            } else if (candidateSlotId) {
+              const nameMatch = clientSlots.find(s => s.slot_number.toLowerCase() === candidateSlotId.toLowerCase());
+              trueSlotNumber = nameMatch ? nameMatch.slot_number : candidateSlotId;
+            } else {
+              trueSlotNumber = clientSlots[0].slot_number;
+            }
+          }
+        }
+      }
+    }
+
+    // Step C: If still not resolved, try searching by slot_number
+    if (!trueSlotNumber && candidateSlotId) {
+      let slotNumQuery = supabase
+        .from('slots')
+        .select('client_id, slot_number, device_id')
+        .ilike('slot_number', candidateSlotId);
+
+      if (clientId) {
+        slotNumQuery = slotNumQuery.eq('client_id', clientId);
+      }
+
+      const { data: slotByNum, error: nErr } = await slotNumQuery.limit(1);
+      if (!nErr && slotByNum && slotByNum.length > 0) {
+        clientId = slotByNum[0].client_id;
+        trueSlotNumber = slotByNum[0].slot_number;
+        if (!targetDeviceId && slotByNum[0].device_id) {
+          targetDeviceId = slotByNum[0].device_id;
+        }
+      }
+    }
+
+    // Final Fallbacks
+    if (!clientId) clientId = 'C-1001';
+    if (!trueSlotNumber) trueSlotNumber = candidateSlotId || 'a1';
+
+    // Step D: Inactive Device Guard
+    if (targetDeviceId) {
+      const { data: devCheck } = await supabase
+        .from('devices')
+        .select('status')
+        .eq('id', targetDeviceId)
+        .maybeSingle();
+
+      if (devCheck && devCheck.status === 'Inactive') {
+        console.log(`⛔ [Telemetry] Ignored payload from Inactive device: ${targetDeviceId}`);
+        return { ignored: true, reason: 'Device marked Inactive' };
+      }
+    }
+
+    // Step E: Update/Upsert Slot in Supabase immediately
+    const slotPayload = {
+      client_id: clientId,
+      slot_number: trueSlotNumber,
+      status: status,
+      distance: distance,
+      label: label,
+      last_seen: timestamp
+    };
+    if (targetDeviceId) {
+      slotPayload.device_id = targetDeviceId;
+    }
+
+    const { error: upsertErr } = await supabase
+      .from('slots')
+      .upsert(slotPayload, { onConflict: 'client_id,slot_number' });
+
+    if (upsertErr) {
+      console.error(`❌ [Supabase Slot Upsert Error]: ${upsertErr.message}`);
+    } else {
+      console.log(`🚗 [Telemetry ${source}] Slot ${trueSlotNumber} (${clientId}) -> ${label} (dist: ${distance}mm, device: ${targetDeviceId || 'N/A'})`);
+    }
+
+    // Step F: Update Device Health in Supabase
+    if (targetDeviceId) {
+      const devUpdate = {
+        status: 'Active',
+        last_ping: timestamp
+      };
+
+      if (data.ip || data.ip_address) {
+        devUpdate.ip_address = String(data.ip || data.ip_address);
+      }
+      if (data.battery !== undefined || data.battery_level !== undefined) {
+        const parsedBat = Number(data.battery !== undefined ? data.battery : data.battery_level);
+        if (!isNaN(parsedBat)) {
+          devUpdate.battery_level = Math.max(0, Math.min(100, Math.round(parsedBat)));
+        }
+      }
+      if (data.rssi !== undefined || data.signal !== undefined || data.signal_strength !== undefined) {
+        const parsedSig = Number(data.rssi !== undefined ? data.rssi : (data.signal !== undefined ? data.signal : data.signal_strength));
+        if (!isNaN(parsedSig)) {
+          devUpdate.signal_strength = Math.round(parsedSig);
+        }
+      }
+
+      const { error: devUpdateErr } = await supabase
+        .from('devices')
+        .update(devUpdate)
+        .eq('id', targetDeviceId);
+
+      if (devUpdateErr) {
+        console.error(`❌ [Supabase Device Ping Error]: ${devUpdateErr.message}`);
+      }
+    }
+  } else {
+    // In-Memory Mock Fallback Mode
+    clientId = clientId || 'C-1001';
+    trueSlotNumber = trueSlotNumber || candidateSlotId || candidateDevId || 'slot1';
+
+    if (!mockSlots[clientId]) mockSlots[clientId] = {};
+    mockSlots[clientId][trueSlotNumber] = {
+      status,
+      distance,
+      label,
+      last_seen: timestamp,
+      device_id: targetDeviceId || mockSlots[clientId][trueSlotNumber]?.device_id || null
+    };
+
+    if (targetDeviceId) {
+      const matchDev = mockDevices.find(d => d.id === targetDeviceId);
+      if (matchDev) {
+        matchDev.status = 'Active';
+        matchDev.last_ping = timestamp;
+      }
+    }
+  }
+
+  return {
+    client_id: clientId,
+    slot_number: trueSlotNumber,
+    device_id: targetDeviceId,
+    status,
+    label,
+    distance,
+    timestamp
+  };
+}
+
+// Connect standard MQTT protocol for server (EMQX broker)
 const MQTT_BROKER_TCP = 'mqtt://broker.emqx.io:1883';
 let mqttClient = null;
 let activeSubscriptions = new Set();
@@ -532,165 +851,14 @@ function initMQTTListener() {
   });
 
   mqttClient.on('message', async (topic, payload) => {
-    // Topic Format: parq/<identifier>/status
-    // The identifier can now be the DEVICE_ID (e.g. ESP32_PRO_01) or a legacy slot name (e.g. slot1)
-    const topicParts = topic.split('/');
-    if (topicParts.length < 2) return;
-
-    let clientId, trueSlotNumber, targetDeviceId = null;
-    
-    // Fallback/Demo format support
-    const identifier = topicParts.length >= 4 ? topicParts[2] : (topicParts[1] || 'slot1');
-
     try {
-      if (supabase) {
-        // 1. DEVICE-FIRST ROUTING: Check if the identifier is a DEVICE_ID deployed to a slot
-        const { data: deviceMapping, error: mapErr } = await supabase
-          .from('slots')
-          .select('client_id, slot_number, device_id')
-          .eq('device_id', identifier)
-          .maybeSingle();
-
-        if (!mapErr && deviceMapping) {
-          // PERFECT MATCH! This hardware is provisioned! It doesn't need to know its slot name!
-          clientId = deviceMapping.client_id;
-          trueSlotNumber = deviceMapping.slot_number;
-          targetDeviceId = deviceMapping.device_id;
-        } else {
-          // 2. LEGACY FALLBACK: Check if it's a raw slot name (e.g., 'slot1')
-          const { data: legacySlot, error: legErr } = await supabase
-            .from('slots')
-            .select('client_id, device_id')
-            .eq('slot_number', identifier)
-            .limit(1);
-
-          if (!legErr && legacySlot && legacySlot.length > 0) {
-            clientId = legacySlot[0].client_id;
-            trueSlotNumber = identifier;
-            targetDeviceId = legacySlot[0].device_id;
-          } else {
-            // Unregistered device or slot, fallback
-            clientId = 'C-1001';
-            trueSlotNumber = identifier;
-          }
-        }
-      } else {
-        // Mock DB Lookup Fallback
-        clientId = 'C-1001';
-        trueSlotNumber = identifier;
-      }
+      await processIncomingTelemetry({
+        topic,
+        rawPayload: payload,
+        source: 'MQTT'
+      });
     } catch (err) {
-      console.warn(`⚠️ [MQTT Dynamic Lookup Error] Defaulted to C-1001: ${err.message}`);
-    }
-    try {
-      // Check if the device was manually marked as 'Inactive' by the admin. 
-      // If so, we drop the payload and do not update the slot or re-activate the device.
-      let isDeviceInactive = false;
-      if (supabase) {
-        if (targetDeviceId) {
-          const { data: devCheck } = await supabase.from('devices').select('status').eq('id', targetDeviceId).maybeSingle();
-          if (devCheck && devCheck.status === 'Inactive') isDeviceInactive = true;
-        }
-      } else {
-        if (targetDeviceId) {
-          const matchDev = mockDevices.find(d => d.id === targetDeviceId);
-          if (matchDev && matchDev.status === 'Inactive') isDeviceInactive = true;
-        }
-      }
-
-      if (isDeviceInactive) {
-        console.log(`⛔ [MQTT] Ignored payload from Inactive device: ${targetDeviceId}`);
-        return;
-      }
-
-      let data = {};
-      try {
-        data = JSON.parse(payload.toString());
-      } catch {
-        const raw = parseInt(payload.toString());
-        data = { status: isNaN(raw) ? 0 : raw, distance: '—', label: raw === 1 ? 'Occupied' : 'Empty' };
-      }
-
-      const status = data.status === 1 ? 1 : 0;
-      const distance = data.distance !== undefined ? String(data.distance) : '—';
-      const label = data.label || (status === 1 ? 'Occupied' : 'Empty');
-      const timestamp = new Date().toISOString();
-
-      console.log(`🚗 [MQTT Status] Slot update received -> Client: ${clientId}, Slot: ${trueSlotNumber}, Status: ${label} (${distance}mm)`);
-
-      if (supabase) {
-        // 1. Upsert slot status
-        const { error: slotError } = await supabase
-          .from('slots')
-          .upsert({
-            client_id: clientId,
-            slot_number: trueSlotNumber,
-            status: status,
-            distance: distance,
-            label: label,
-            last_seen: timestamp
-          }, { onConflict: 'client_id,slot_number' });
-
-        if (slotError) {
-          console.error(`❌ [Supabase Upsert Error]: ${slotError.message}`);
-        }
-
-        // 2. Update hardware health (battery & ping) if mapped
-        if (targetDeviceId) {
-          const { error: devError } = await supabase
-            .from('devices')
-            .update({
-              status: 'Active',
-              last_ping: timestamp,
-              battery_level: Math.max(10, Math.floor(Math.random() * 5) + 90)
-            })
-            .eq('id', targetDeviceId);
-
-          if (devError) {
-            console.error(`❌ [Supabase Device Ping Error]: ${devError.message}`);
-          }
-        }
-      } else {
-        // Fallback Mock State Sync
-        if (!mockSlots[clientId]) mockSlots[clientId] = {};
-        mockSlots[clientId][slotNumber] = {
-          status,
-          distance,
-          label,
-          last_seen: timestamp,
-          device_id: mockSlots[clientId][slotNumber]?.device_id || null
-        };
-
-        // Update mock device
-        const targetDeviceId = mockSlots[clientId][slotNumber]?.device_id;
-        if (targetDeviceId) {
-          const matchDev = mockDevices.find(d => d.id === targetDeviceId);
-          if (matchDev) {
-            matchDev.status = 'Active';
-            matchDev.last_ping = timestamp;
-          }
-        } else {
-          // Fallback fuzzy match
-          const possibleDevId = `DEV-${clientId.replace('C-', '')}-${slotNumber.replace('slot', '')}`;
-          const hardwareClientId = `ESP32_ParQ_${clientId}_${slotNumber}`;
-          const legacyHardwareId = `ESP32_ParQ_${slotNumber}`;
-
-          const matchDev = mockDevices.find(d => 
-            d.client_id === clientId && 
-            (d.id === possibleDevId || 
-             d.id.toLowerCase().includes(slotNumber.toLowerCase()) || 
-             d.id === hardwareClientId || 
-             d.id === legacyHardwareId || 
-             d.id.includes(slotNumber.replace('slot', '')))
-          );
-          if (matchDev) {
-            matchDev.status = 'Active';
-            matchDev.last_ping = timestamp;
-          }
-        }
-      }
-    } catch (err) {
-      console.error('❌ [MQTT Message Handling Failure]:', err);
+      console.error('❌ [MQTT Message Handling Error]:', err);
     }
   });
 
@@ -703,6 +871,18 @@ async function syncMQTTListeners() {
   if (!mqttClient || !mqttClient.connected) return;
 
   try {
+    // 1. Subscribe to the global wildcard to capture all parq device status traffic
+    const globalTopic = 'parq/#';
+    if (!activeSubscriptions.has(globalTopic)) {
+      mqttClient.subscribe(globalTopic, (err) => {
+        if (!err) {
+          activeSubscriptions.add(globalTopic);
+          console.log(`📡 [MQTT Subscribed] Listening to: ${globalTopic}`);
+        }
+      });
+    }
+
+    // 2. Also register client-specific configured topics
     let clientsList = [];
     if (supabase) {
       const { data, error } = await supabase.from('clients').select('id, topic, status');
@@ -711,31 +891,19 @@ async function syncMQTTListeners() {
       clientsList = mockClients;
     }
 
-    // Subscribe to topics of all connected clients
     clientsList.forEach(client => {
-      // Dynamic topic parsing
-      const subscriptionTopic = client.topic || `parq/${client.id}/+/status`;
-      
-      if (!activeSubscriptions.has(subscriptionTopic)) {
-        mqttClient.subscribe(subscriptionTopic, (err) => {
-          if (!err) {
-            console.log(`📡 [MQTT Subscribed] Ready for client ${client.id} topic: ${subscriptionTopic}`);
-            activeSubscriptions.add(subscriptionTopic);
-          } else {
-            console.error(`❌ [MQTT Subscription Error] Failed to sub to ${subscriptionTopic}`);
-          }
-        });
+      const subTopic = client.topic || `parq/${client.id}/+/status`;
+      if (client.status === 'Connected') {
+        if (!activeSubscriptions.has(subTopic)) {
+          mqttClient.subscribe(subTopic, (err) => {
+            if (!err) {
+              activeSubscriptions.add(subTopic);
+              console.log(`📡 [MQTT Subscribed] Ready for client ${client.id}: ${subTopic}`);
+            }
+          });
+        }
       }
     });
-
-    // Also support fallback global broker topics for immediate esp32 out-of-the-box support
-    const legacyTopic = 'parq/+/status';
-    if (!activeSubscriptions.has(legacyTopic)) {
-      mqttClient.subscribe(legacyTopic, () => {
-        activeSubscriptions.add(legacyTopic);
-        console.log(`📡 [MQTT Subscribed] Listening to legacy global wildcard: ${legacyTopic}`);
-      });
-    }
 
   } catch (err) {
     console.error('❌ [MQTT Sync Listener Error]:', err);
@@ -745,7 +913,7 @@ async function syncMQTTListeners() {
 // Start MQTT Listener
 initMQTTListener();
 
-// Periodically sync topics every 60 seconds to catch changes in DB
+// Periodically sync topics every 60 seconds
 setInterval(syncMQTTListeners, 60000);
 
 // ==========================================

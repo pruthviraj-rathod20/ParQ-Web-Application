@@ -98,12 +98,18 @@ export default function ClientDetail() {
             const slotsData = await slotsRes.json();
             const slotsMap = {};
             slotsData.forEach(s => {
+              const isOcc = s.status === 1;
+              const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
+              const label = s.label || (isOcc ? 'Occupied' : 'Empty');
+              const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
               slotsMap[s.slot_number] = {
-                status: s.status,
-                distance: s.distance,
-                label: s.label,
+                id: s.id,
+                slot_number: s.slot_number,
+                status: isOcc ? 1 : 0,
+                distance: dist,
+                label: label,
                 device_id: s.device_id || null,
-                lastSeen: new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                lastSeen: timeStr
               };
             });
             setSlots(slotsMap);
@@ -130,19 +136,27 @@ export default function ClientDetail() {
           if (payload.eventType === 'DELETE') {
             setSlots(prev => {
               const copy = { ...prev };
-              delete copy[deletedSlot.slot_number];
+              // Supabase Postgres changes DELETE only contains primary key id in payload.old
+              const entry = Object.entries(copy).find(([k, v]) => v.id === deletedSlot.id || k === deletedSlot.slot_number);
+              if (entry) {
+                delete copy[entry[0]];
+              } else if (deletedSlot.slot_number) {
+                delete copy[deletedSlot.slot_number];
+              }
               return copy;
             });
-          } else {
+          } else if (updatedSlot && updatedSlot.slot_number) {
             const isOcc = updatedSlot.status === 1;
-            const dist = updatedSlot.distance !== undefined ? updatedSlot.distance : '—';
+            const dist = (updatedSlot.distance !== undefined && updatedSlot.distance !== null && updatedSlot.distance !== '—' && updatedSlot.distance !== '') ? String(updatedSlot.distance) : '—';
             const label = updatedSlot.label || (isOcc ? 'Occupied' : 'Empty');
-            const timeStr = new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            const timeStr = updatedSlot.last_seen ? new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now';
 
             setSlots(prev => ({
               ...prev,
               [updatedSlot.slot_number]: {
-                status: updatedSlot.status,
+                id: updatedSlot.id,
+                slot_number: updatedSlot.slot_number,
+                status: isOcc ? 1 : 0,
                 distance: dist,
                 label: label,
                 device_id: updatedSlot.device_id || null,
@@ -156,8 +170,24 @@ export default function ClientDetail() {
         })
         .subscribe();
 
+      // 4. Subscribe to client status changes
+      const clientChannel = supabase
+        .channel(`public:clients:id=eq.${clientId}`)
+        .on('postgres_changes', {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'clients',
+          filter: `id=eq.${clientId}`
+        }, payload => {
+          if (payload.new && payload.new.status) {
+            setStatus(payload.new.status);
+          }
+        })
+        .subscribe();
+
       return () => {
         supabase.removeChannel(channel);
+        supabase.removeChannel(clientChannel);
       };
     } else {
       // Local Storage Fallback Mode
@@ -330,9 +360,9 @@ export default function ClientDetail() {
     setSlots(prev => ({
       ...prev,
       [id]: { 
-        status: -1, 
+        status: 0, 
         distance: '—', 
-        label: 'Waiting', 
+        label: 'Empty', 
         lastSeen: 'Never',
         device_id: selectedDeviceId 
       }
@@ -514,7 +544,7 @@ export default function ClientDetail() {
                       </span>
                     )}
                   </td>
-                  <td style={{ fontFamily: 'var(--font-mono)' }}>{s.distance !== '—' ? `${s.distance} mm` : '—'}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)' }}>{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</td>
                   <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>{s.lastSeen}</td>
                   <td>
                     <button className="btn-danger-text" onClick={() => handleRemoveSlot(id)} title="Remove Slot">

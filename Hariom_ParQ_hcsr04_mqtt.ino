@@ -112,13 +112,13 @@ void sendToMQTT()
   if (mqttClient.connect(DEVICE_ID)) {
     Serial.println(" Connected!");
 
-    // Build JSON payload
-    // e.g. {"status":1,"distance":245,"label":"Occupied"}
-    char payload[80];
+    // Build JSON payload with self-describing device_id
+    // e.g. {"device_id":"ESP32_PRO_01","status":1,"distance":245,"label":"Occupied"}
+    char payload[128];
     const char* label = (currentStatus == 1) ? "Occupied" : "Empty";
     snprintf(payload, sizeof(payload),
-             "{\"status\":%d,\"distance\":%d,\"label\":\"%s\"}",
-             currentStatus, distance, label);
+             "{\"device_id\":\"%s\",\"status\":%d,\"distance\":%d,\"label\":\"%s\"}",
+             DEVICE_ID, currentStatus, distance, label);
 
     mqttClient.publish(MQTT_TOPIC.c_str(), payload, true); // retained=true
     Serial.print("Published to ");
@@ -147,9 +147,11 @@ void setup()
   pinMode(ECHO_PIN, INPUT);
 
   prefs.begin("parking", false);
-  previousStatus  = prefs.getInt("status", 0);
+  // Default to -1 so first boot always transmits initial status to Supabase
+  previousStatus  = prefs.getInt("status", -1);
   emptyCounter    = prefs.getInt("empty",  0);
   occupiedCounter = prefs.getInt("occ",    0);
+  int wakeCount   = prefs.getInt("wake",   0);
 
   int dist = smartDistance();
   distance = dist; // keep global updated for payload
@@ -157,7 +159,7 @@ void setup()
   Serial.print("Distance: ");
   Serial.println(dist);
 
-  // ── Same parking logic as your original ─────────────────
+  // ── Parking threshold logic ─────────────────
   if (dist < ENTER_THRESHOLD)
   {
     occupiedCounter++;
@@ -167,7 +169,7 @@ void setup()
       currentStatus   = 1;
       occupiedCounter = 0;
     } else {
-      currentStatus = previousStatus;
+      currentStatus = (previousStatus == -1) ? 1 : previousStatus;
     }
   }
   else if (dist > EXIT_THRESHOLD)
@@ -179,27 +181,34 @@ void setup()
       currentStatus = 0;
       emptyCounter  = 0;
     } else {
-      currentStatus = previousStatus;
+      currentStatus = (previousStatus == -1) ? 0 : previousStatus;
     }
   }
   else
   {
-    currentStatus = previousStatus;
+    currentStatus = (previousStatus == -1) ? 0 : previousStatus;
+  }
+
+  wakeCount++;
+  bool forceHeartbeat = (wakeCount >= 10); // Send heartbeat every ~5 minutes
+  if (forceHeartbeat) {
+    wakeCount = 0;
   }
 
   Serial.print("Previous: "); Serial.println(previousStatus);
   Serial.print("Current:  "); Serial.println(currentStatus);
 
-  // Only connect & send when status changes (saves battery)
-  if (currentStatus != previousStatus)
+  // Send when status changes, on initial boot, or on periodic heartbeat
+  if (currentStatus != previousStatus || forceHeartbeat)
   {
-    Serial.println("Status changed → Sending via MQTT");
+    Serial.println(forceHeartbeat ? "Heartbeat interval → Sending via MQTT" : "Status changed → Sending via MQTT");
     sendToMQTT();
     prefs.putInt("status", currentStatus);
   }
 
   prefs.putInt("empty", emptyCounter);
   prefs.putInt("occ",   occupiedCounter);
+  prefs.putInt("wake",  wakeCount);
   prefs.end();
 
   Serial.println("Going to sleep...");

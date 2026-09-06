@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import mqtt from 'mqtt';
 import { CarFront, Radio } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import carParkedImg from './assets/car_parked.png';
 
 export default function App() {
   const [status, setStatus] = useState('Disconnected');
@@ -145,37 +146,60 @@ export default function App() {
     if (!clientId) return; // Wait until token is resolved
 
     if (isSupabaseConfigured) {
-      setStatus('Live');
-
-      // 1. Fetch initial slots from database
-      const fetchSlots = async () => {
+      // 1. Fetch initial client status and slots from database
+      const initializeDashboard = async () => {
         try {
-          const { data: slotsData, error } = await supabase
+          // Fetch client status
+          const { data: clientData, error: clientError } = await supabase
+            .from('clients')
+            .select('status, name')
+            .eq('id', clientId)
+            .single();
+
+          if (!clientError && clientData) {
+            setClientName(clientData.name);
+            if (clientData.status === 'Disconnected') {
+              setStatus('Disabled by Admin');
+            } else {
+              setStatus('Live');
+            }
+          } else {
+            setStatus('Live');
+          }
+
+          // Fetch slots
+          const { data: slotsData, error: slotsError } = await supabase
             .from('slots')
             .select('*')
             .eq('client_id', clientId);
             
-          if (!error && slotsData) {
+          if (!slotsError && slotsData) {
             const slotsMap = {};
             slotsData.forEach(s => {
+              const isOcc = s.status === 1;
+              const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
+              const label = s.label || (isOcc ? 'Occupied' : 'Empty');
+              const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
               slotsMap[s.slot_number] = {
-                status: s.status,
-                distance: s.distance,
-                label: s.label,
-                lastSeen: new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                id: s.id,
+                slot_number: s.slot_number,
+                status: isOcc ? 1 : 0,
+                distance: dist,
+                label: label,
+                lastSeen: timeStr
               };
             });
             setSlots(slotsMap);
           }
         } catch (err) {
-          console.error('Failed to fetch user slots from database:', err);
+          console.error('Failed to initialize user dashboard from database:', err);
         }
       };
 
-      fetchSlots();
+      initializeDashboard();
 
-      // 2. Setup Supabase Realtime channel matching this clientId
-      const channel = supabase
+      // 2. Setup Supabase Realtime channel for slots
+      const slotsChannel = supabase
         .channel(`public:slots:client_id=eq.${clientId}`)
         .on('postgres_changes', { 
           event: '*', 
@@ -189,25 +213,56 @@ export default function App() {
           if (payload.eventType === 'DELETE') {
             setSlots(prev => {
               const copy = { ...prev };
-              delete copy[deletedSlot.slot_number];
+              // Supabase sends only primary key `id` in payload.old for DELETE
+              const entry = Object.entries(copy).find(([k, v]) => v.id === deletedSlot.id || k === deletedSlot.slot_number);
+              if (entry) {
+                delete copy[entry[0]];
+              } else if (deletedSlot.slot_number) {
+                delete copy[deletedSlot.slot_number];
+              }
               return copy;
             });
-          } else {
+          } else if (updatedSlot && updatedSlot.slot_number) {
+            const isOcc = updatedSlot.status === 1;
+            const dist = (updatedSlot.distance !== undefined && updatedSlot.distance !== null && updatedSlot.distance !== '—' && updatedSlot.distance !== '') ? String(updatedSlot.distance) : '—';
+            const label = updatedSlot.label || (isOcc ? 'Occupied' : 'Empty');
+            const timeStr = updatedSlot.last_seen ? new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now';
+
             setSlots(prev => ({
               ...prev,
               [updatedSlot.slot_number]: {
-                status: updatedSlot.status,
-                distance: updatedSlot.distance,
-                label: updatedSlot.label,
-                lastSeen: new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                id: updatedSlot.id,
+                slot_number: updatedSlot.slot_number,
+                status: isOcc ? 1 : 0,
+                distance: dist,
+                label: label,
+                lastSeen: timeStr
               }
             }));
           }
         })
         .subscribe();
 
+      // 3. Setup Supabase Realtime channel for client status changes
+      const clientsChannel = supabase
+        .channel(`public:clients:id=eq.${clientId}`)
+        .on('postgres_changes', {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'clients',
+          filter: `id=eq.${clientId}`
+        }, payload => {
+          if (payload.new && payload.new.status === 'Disconnected') {
+            setStatus('Disabled by Admin');
+          } else {
+            setStatus('Live');
+          }
+        })
+        .subscribe();
+
       return () => {
-        supabase.removeChannel(channel);
+        supabase.removeChannel(slotsChannel);
+        supabase.removeChannel(clientsChannel);
       };
     } else {
       // Local Storage Fallback Mode
@@ -347,9 +402,13 @@ export default function App() {
                 <span className="slot-badge">{s.label}</span>
               </div>
               <div className="slot-body">
-                <CarFront size={64} className="slot-icon" strokeWidth={1.5} />
+                {s.status === 1 ? (
+                  <img src={carParkedImg} className="slot-icon" alt="Occupied" style={{ height: '72px', width: 'auto', objectFit: 'contain' }} />
+                ) : (
+                  <CarFront size={64} className="slot-icon" strokeWidth={1.5} />
+                )}
                 <div className="slot-label">{s.label}</div>
-                <div className="slot-dist">{s.distance !== '—' ? `${s.distance} mm` : '— mm'}</div>
+                <div className="slot-dist">{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</div>
                 <div className="slot-time">updated {s.lastSeen}</div>
               </div>
             </div>

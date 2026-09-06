@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { 
   Users, 
   Edit2, 
@@ -18,6 +19,7 @@ export default function Clients() {
 
   // Load clients state from localStorage or default empty
   const [clients, setClients] = useState(() => {
+    if (isSupabaseConfigured) return [];
     const saved = localStorage.getItem('parq_clients');
     return saved ? JSON.parse(saved) : [];
   });
@@ -31,13 +33,34 @@ export default function Clients() {
         if (res.ok) {
           const data = await res.json();
           setClients(data);
-          localStorage.setItem('parq_clients', JSON.stringify(data));
+          if (!isSupabaseConfigured) {
+            localStorage.setItem('parq_clients', JSON.stringify(data));
+          }
         }
       } catch (err) {
         console.warn('Backend API connection failed, using local storage fallback:', err);
       }
     };
     fetchClients();
+
+    if (isSupabaseConfigured && supabase) {
+      const channel = supabase
+        .channel('clients_page:clients')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, payload => {
+          if (payload.eventType === 'DELETE') {
+            setClients(prev => prev.filter(c => c.id !== payload.old.id));
+          } else if (payload.eventType === 'INSERT') {
+            setClients(prev => [payload.new, ...prev.filter(c => c.id !== payload.new.id)]);
+          } else if (payload.eventType === 'UPDATE') {
+            setClients(prev => prev.map(c => c.id === payload.new.id ? { ...c, ...payload.new } : c));
+          }
+        })
+        .subscribe();
+
+      return () => {
+        supabase.removeChannel(channel);
+      };
+    }
   }, [user?.token]);
 
   // Modal / Form States

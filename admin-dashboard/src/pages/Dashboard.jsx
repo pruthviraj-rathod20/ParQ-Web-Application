@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { 
   Users, 
   Cpu, 
@@ -18,18 +19,20 @@ export default function Dashboard() {
   const { user } = useAuth();
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
 
-  // Initialize state from local storage or defaults
+  // Initialize state from local storage only if Supabase is not configured
   const [clients, setClients] = useState(() => {
+    if (isSupabaseConfigured) return [];
     const saved = localStorage.getItem('parq_clients');
     return saved ? JSON.parse(saved) : [];
   });
 
   const [devices, setDevices] = useState(() => {
+    if (isSupabaseConfigured) return [];
     const saved = localStorage.getItem('parq_devices');
     return saved ? JSON.parse(saved) : [];
   });
 
-  // Fetch from Express Backend on load
+  // Fetch from Express Backend on load and setup Realtime Subscriptions
   useEffect(() => {
     const fetchBackendData = async () => {
       try {
@@ -38,7 +41,9 @@ export default function Dashboard() {
         if (clientsRes.ok) {
           const clientsData = await clientsRes.json();
           setClients(clientsData);
-          localStorage.setItem('parq_clients', JSON.stringify(clientsData));
+          if (!isSupabaseConfigured) {
+            localStorage.setItem('parq_clients', JSON.stringify(clientsData));
+          }
         }
 
         const devicesRes = await fetch(`${API_URL}/devices`, { headers });
@@ -50,13 +55,62 @@ export default function Dashboard() {
             clientId: d.client_id || d.clientId
           }));
           setDevices(mappedDevices);
-          localStorage.setItem('parq_devices', JSON.stringify(mappedDevices));
+          if (!isSupabaseConfigured) {
+            localStorage.setItem('parq_devices', JSON.stringify(mappedDevices));
+          }
         }
       } catch (err) {
         console.warn('Backend API connection failed, using local fallback:', err);
       }
     };
     fetchBackendData();
+
+    // Supabase Realtime subscriptions for live device and client updates
+    if (isSupabaseConfigured && supabase) {
+      const devicesChannel = supabase
+        .channel('dashboard:devices')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'devices' }, payload => {
+          if (payload.eventType === 'DELETE') {
+            setDevices(prev => prev.filter(d => d.id !== payload.old.id));
+          } else if (payload.eventType === 'INSERT') {
+            const mapped = {
+              ...payload.new,
+              clientId: payload.new.client_id || payload.new.clientId
+            };
+            setDevices(prev => [mapped, ...prev.filter(d => d.id !== mapped.id)]);
+          } else if (payload.eventType === 'UPDATE') {
+            setDevices(prev => prev.map(d => {
+              if (d.id === payload.new.id) {
+                return {
+                  ...d,
+                  ...payload.new,
+                  clientId: payload.new.client_id || payload.new.clientId
+                };
+              }
+              return d;
+            }));
+          }
+        })
+        .subscribe();
+
+      const clientsChannel = supabase
+        .channel('dashboard:clients')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, payload => {
+          if (payload.eventType === 'DELETE') {
+            setClients(prev => prev.filter(c => c.id !== payload.old.id));
+          } else if (payload.eventType === 'INSERT') {
+            setClients(prev => [payload.new, ...prev.filter(c => c.id !== payload.new.id)]);
+          } else if (payload.eventType === 'UPDATE') {
+            setClients(prev => prev.map(c => c.id === payload.new.id ? { ...c, ...payload.new } : c));
+          }
+        })
+        .subscribe();
+
+      return () => {
+        supabase.removeChannel(devicesChannel);
+        supabase.removeChannel(clientsChannel);
+      };
+    }
   }, [user?.token]);
 
   // Filtering states
@@ -435,6 +489,14 @@ export default function Dashboard() {
                         title="Edit Device"
                       >
                         <Settings size={16} />
+                      </button>
+                      <button 
+                        className="btn btn-secondary"
+                        style={{ color: 'var(--occupied-text, #ef4444)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
+                        onClick={() => handleDeleteDevice(device.id)}
+                        title="Delete Device"
+                      >
+                        <Trash2 size={16} />
                       </button>
                     </div>
                   </td>
