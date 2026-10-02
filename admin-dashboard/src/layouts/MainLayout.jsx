@@ -15,8 +15,8 @@ export default function MainLayout() {
         alignItems: 'center',
         justifyContent: 'center',
         height: '100vh',
-        background: '#090d16',
-        color: '#94a3b8'
+        background: 'var(--bg-color)',
+        color: 'var(--text-secondary)'
       }}>
         <div style={{
           width: '36px',

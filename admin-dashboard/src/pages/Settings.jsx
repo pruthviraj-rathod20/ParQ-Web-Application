@@ -1,29 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Save, Shield, Bell, Palette, Check } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
 
 export default function Settings() {
-  const [theme, setTheme] = useState('system');
+  const { theme, setTheme, saveTheme } = useTheme();
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    const savedTheme = localStorage.getItem('parq_theme');
-    if (savedTheme) {
-      setTheme(savedTheme);
-    }
-  }, []);
 
   const handleThemeChange = (newTheme) => {
     setTheme(newTheme);
-    localStorage.setItem('parq_theme', newTheme);
-    const isDark = newTheme === 'dark' || (newTheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
   };
 
   const handleSave = () => {
+    saveTheme(theme);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -33,61 +21,88 @@ export default function Settings() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Settings</h1>
-          <p className="page-subtitle">Configure global application preferences.</p>
+          <p className="page-subtitle">Configure global application preferences and security.</p>
         </div>
         <button className="btn btn-primary" onClick={handleSave}>
-          {saved ? <><Check size={16} /> Saved</> : <><Save size={16} /> Save Changes</>}
+          {saved ? <><Check size={16} /> Saved Successfully</> : <><Save size={16} /> Save Changes</>}
         </button>
       </div>
 
-      <div className="form-row">
-        {/* Profile Settings */}
-        <div className="panel" style={{ flex: 1 }}>
+      <div className="form-grid-2" style={{ alignItems: 'start' }}>
+        {/* Account Security */}
+        <div className="panel">
           <div className="panel-title">
-            <Shield size={16} /> Account Security
+            <Shield size={18} style={{ color: 'var(--primary-accent)' }} /> Account Security
           </div>
-          <div className="form-group" style={{ marginBottom: '1rem' }}>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.25rem' }}>
+            Manage administrative credentials and security settings.
+          </p>
+
+          <div className="form-group" style={{ marginBottom: '1.25rem' }}>
             <label>Admin Email</label>
             <input className="input-field" type="email" defaultValue="admin@parq.com" />
           </div>
-          <div className="form-group" style={{ marginBottom: '1rem' }}>
+
+          <div className="form-group" style={{ marginBottom: '1.25rem' }}>
             <label>Current Password</label>
             <input className="input-field" type="password" placeholder="••••••••" />
           </div>
+
           <div className="form-group">
             <label>New Password</label>
             <input className="input-field" type="password" placeholder="••••••••" />
           </div>
         </div>
 
-        {/* Preferences */}
-        <div className="panel" style={{ flex: 1 }}>
-          <div className="panel-title">
-            <Bell size={16} /> Notifications
-          </div>
-          <div className="settings-toggle">
-            <label>Email Alerts on Device Failure</label>
-            <input type="checkbox" defaultChecked />
-          </div>
-          <div className="settings-toggle">
-            <label>Daily Summary Report</label>
-            <input type="checkbox" defaultChecked />
+        {/* Notifications & Appearance */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+          {/* Notifications */}
+          <div className="panel">
+            <div className="panel-title">
+              <Bell size={18} style={{ color: 'var(--primary-accent)' }} /> Notifications
+            </div>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1rem' }}>
+              Choose which automated alerts you receive.
+            </p>
+
+            <div className="settings-toggle">
+              <div>
+                <div style={{ fontWeight: 500, color: 'var(--text-primary)', fontSize: '0.9rem' }}>Email Alerts on Device Failure</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Trigger instant notice when telemetry times out</div>
+              </div>
+              <input type="checkbox" defaultChecked />
+            </div>
+
+            <div className="settings-toggle">
+              <div>
+                <div style={{ fontWeight: 500, color: 'var(--text-primary)', fontSize: '0.9rem' }}>Daily Summary Report</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Receive daily occupancy analysis digest</div>
+              </div>
+              <input type="checkbox" defaultChecked />
+            </div>
           </div>
 
-          <div className="panel-title" style={{ marginTop: '2rem' }}>
-            <Palette size={16} /> Appearance
-          </div>
-          <div className="form-group">
-            <label>Theme</label>
-            <select 
-              className="input-field" 
-              value={theme}
-              onChange={(e) => handleThemeChange(e.target.value)}
-            >
-              <option value="dark">Dark Mode</option>
-              <option value="light">Light Mode</option>
-              <option value="system">System Default</option>
-            </select>
+          {/* Appearance */}
+          <div className="panel">
+            <div className="panel-title">
+              <Palette size={18} style={{ color: 'var(--primary-accent)' }} /> Appearance
+            </div>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.25rem' }}>
+              Customize the interface theme. Selection will preview immediately.
+            </p>
+
+            <div className="form-group">
+              <label>Theme</label>
+              <select 
+                className="input-field" 
+                value={theme}
+                onChange={(e) => handleThemeChange(e.target.value)}
+              >
+                <option value="dark">Dark Mode</option>
+                <option value="light">Light Mode</option>
+                <option value="system">System Default</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>

@@ -523,9 +523,13 @@ export default function Clients() {
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-header">
               <h3 className="modal-title">
-                {editingClient ? `Edit Client: ${editingClient.name}` : 'Provision New Client & Credentials'}
+                {editingClient ? (
+                  <><Edit2 size={18} style={{ color: 'var(--primary-accent)' }} /> Edit Client Information</>
+                ) : (
+                  <><Users size={18} style={{ color: 'var(--primary-accent)' }} /> Provision New Client & Credentials</>
+                )}
               </h3>
-              <button className="modal-close" onClick={() => setIsModalOpen(false)}>
+              <button className="modal-close" onClick={() => setIsModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -539,7 +543,7 @@ export default function Clients() {
               )}
 
               <div className="form-group">
-                <label>Organization / Client Name *</label>
+                <label>Organization / Client Name <span className="req">*</span></label>
                 <input 
                   type="text"
                   className="input-field"
@@ -551,7 +555,7 @@ export default function Clients() {
               </div>
 
               <div className="form-group">
-                <label>Client Login Email *</label>
+                <label>Login Email <span className="req">*</span></label>
                 <input 
                   type="email"
                   className="input-field"
@@ -568,15 +572,16 @@ export default function Clients() {
               {!editingClient && (
                 <div className="form-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <label>Client Login Password *</label>
+                    <label>Client Login Password <span className="req">*</span></label>
                     <button 
                       type="button" 
                       onClick={() => setFormPassword(generateStrongPassword())}
                       style={{ 
                         background: 'transparent', 
                         border: 'none', 
-                        color: 'var(--primary-color)', 
+                        color: 'var(--primary-accent)', 
                         fontSize: '0.75rem', 
+                        fontWeight: 600,
                         cursor: 'pointer',
                         padding: 0
                       }}
@@ -597,6 +602,7 @@ export default function Clients() {
                     <button 
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
                       style={{ 
                         position: 'absolute', 
                         right: '0.75rem', 
@@ -605,7 +611,9 @@ export default function Clients() {
                         background: 'transparent', 
                         border: 'none', 
                         color: 'var(--text-secondary)',
-                        cursor: 'pointer' 
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center'
                       }}
                     >
                       {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -614,9 +622,9 @@ export default function Clients() {
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div className="form-grid-2">
                 <div className="form-group">
-                  <label>Phone (Optional)</label>
+                  <label>Phone Number</label>
                   <input 
                     type="text"
                     className="input-field"
@@ -626,7 +634,7 @@ export default function Clients() {
                   />
                 </div>
                 <div className="form-group">
-                  <label>Location (Optional)</label>
+                  <label>Location / Facility</label>
                   <input 
                     type="text"
                     className="input-field"
@@ -638,7 +646,7 @@ export default function Clients() {
               </div>
 
               <div className="form-group">
-                <label>Status</label>
+                <label>Access Status</label>
                 <select 
                   className="filter-select"
                   value={formStatus}
@@ -646,7 +654,7 @@ export default function Clients() {
                   style={{ width: '100%' }}
                 >
                   <option value="Connected">Active / Connected</option>
-                  <option value="Disabled">Disabled</option>
+                  <option value="Disabled">Disabled (Suspended)</option>
                 </select>
               </div>
 
@@ -660,7 +668,7 @@ export default function Clients() {
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
-                  {isSubmitting ? 'Provisioning...' : (editingClient ? 'Save Changes' : 'Create Client & Credentials')}
+                  {isSubmitting ? 'Saving...' : (editingClient ? 'Save Changes' : 'Create Client & Credentials')}
                 </button>
               </div>
             </form>

@@ -58,6 +58,30 @@ let mockSlots = {};
 const clientKeyMap = new Map(); // dashboardKey -> clientInfo
 const clientToKeyMap = new Map(); // clientId -> dashboardKey
 
+// Slot-level previous status tracking: "${clientId}:${slotNumber.toUpperCase()}" -> status (0 | 1)
+const slotStateMap = new Map();
+// Client-specific state-transition activity logs: clientId -> Array<ActivityEvent> (max 50)
+const clientActivityLogs = new Map();
+
+async function syncInitialSlotStates() {
+  try {
+    if (supabase) {
+      const { data, error } = await supabase.from('slots').select('client_id, slot_number, status, label');
+      if (!error && data) {
+        data.forEach(s => {
+          if (s.client_id && s.slot_number) {
+            const key = `${s.client_id}:${String(s.slot_number).toUpperCase()}`;
+            slotStateMap.set(key, Number(s.status) === 1 ? 1 : 0);
+          }
+        });
+        console.log(`📡 [State Tracker] Initialized slot states for ${slotStateMap.size} slots.`);
+      }
+    }
+  } catch (err) {
+    console.warn('⚠️ [State Tracker] Could not sync initial slot states:', err.message);
+  }
+}
+
 function generateDashboardKey() {
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   let randomPart = '';
@@ -148,7 +172,9 @@ async function syncClientKeysRegistry() {
 
 // Initial sync
 syncClientKeysRegistry();
+syncInitialSlotStates();
 setInterval(syncClientKeysRegistry, 60000);
+setInterval(syncInitialSlotStates, 60000);
 
 // ==========================================
 // 3. REST API Endpoints & Auth Middleware
@@ -171,6 +197,10 @@ const authMiddleware = async (req, res, next) => {
   }
 
   const token = authHeader.split(' ')[1];
+  if (supabaseServiceRole && token === supabaseServiceRole) {
+    req.user = { id: 'service-role-admin', role: 'admin' };
+    return next();
+  }
   try {
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data.user) {
@@ -487,6 +517,13 @@ app.get('/api/client/dashboard/:dashboardKey', async (req, res) => {
       }));
     }
 
+    // Sort slots in ascending natural order (A1, A2, A3, A4, A5, A10, etc.)
+    slotsList.sort((a, b) => {
+      const aName = String(a.slot_number || a.name || '');
+      const bName = String(b.slot_number || b.name || '');
+      return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
     const assignedKey = clientToKeyMap.get(client.id) || dashboardKey;
 
     return res.json({
@@ -555,6 +592,11 @@ app.get('/api/client/dashboard/:dashboardKey/slots', async (req, res) => {
         ...s
       }));
     }
+    slotsList.sort((a, b) => {
+      const aName = String(a.slot_number || a.name || '');
+      const bName = String(b.slot_number || b.name || '');
+      return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
+    });
     return res.json(slotsList);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1242,6 +1284,23 @@ app.put('/api/slots/:id', requireAdmin, async (req, res) => {
 });
 
 // ==========================================
+// Client-Wise Telemetry Activity Logs Endpoint
+// ==========================================
+
+// GET /api/clients/:clientId/activity-logs (Only returns true status-transition events)
+app.get('/api/clients/:clientId/activity-logs', async (req, res) => {
+  const { clientId } = req.params;
+
+  // Tenant authorization
+  if (req.user && req.user.role !== 'admin' && req.user.clientId !== clientId) {
+    return res.status(403).json({ error: 'Access Denied: Tenant isolation violation', unauthorized: true });
+  }
+
+  const logs = clientActivityLogs.get(clientId) || [];
+  return res.json(logs);
+});
+
+// ==========================================
 // Client-Wise Slots Management Endpoints
 // ==========================================
 
@@ -1263,7 +1322,12 @@ app.get('/api/clients/:clientId/slots', async (req, res) => {
         .order('slot_number', { ascending: true });
 
       if (error) throw error;
-      return res.json(data || []);
+      const sorted = (data || []).sort((a, b) => {
+        const aName = String(a.slot_number || a.name || '');
+        const bName = String(b.slot_number || b.name || '');
+        return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
+      });
+      return res.json(sorted);
     } else {
       const clientSlots = mockSlots[clientId] || {};
       const list = Object.entries(clientSlots).map(([slotNumber, s]) => ({
@@ -1271,6 +1335,11 @@ app.get('/api/clients/:clientId/slots', async (req, res) => {
         slot_number: slotNumber,
         ...s
       }));
+      list.sort((a, b) => {
+        const aName = String(a.slot_number || a.name || '');
+        const bName = String(b.slot_number || b.name || '');
+        return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
+      });
       return res.json(list);
     }
   } catch (error) {
@@ -1336,6 +1405,7 @@ app.post('/api/clients/:clientId/slots', requireAdmin, async (req, res) => {
         .select();
 
       if (error) throw error;
+      slotStateMap.set(`${clientId}:${cleanSlotNumber}`, isOcc ? 1 : 0);
       return res.status(201).json(data[0]);
     } else {
       if (!mockSlots[clientId]) mockSlots[clientId] = {};
@@ -1451,6 +1521,9 @@ app.put('/api/clients/:clientId/slots/:slotId', requireAdmin, async (req, res) =
         .select();
 
       if (error) throw error;
+      if (updates.status !== undefined) {
+        slotStateMap.set(`${clientId}:${cleanSlotNum}`, Number(updates.status) === 1 ? 1 : 0);
+      }
       return res.json(data[0]);
     } else {
       const clientSlots = mockSlots[clientId] || {};
@@ -2047,6 +2120,8 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
   let clientId = candidateClientId;
   let trueSlotNumber = null;
   let targetDeviceId = candidateDevId;
+  let isTransition = false;
+  let prevLabel = 'Empty';
 
   if (supabase) {
     // Step A: Search for slot explicitly mapped to this device_id (case-insensitive)
@@ -2143,6 +2218,60 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
       }
     }
 
+    console.log("[TELEMETRY] Device:", targetDeviceId, "Client:", clientId);
+    console.log("[TELEMETRY] Slot:", trueSlotNumber);
+
+    // Slot-level state transition detection
+    const slotKey = `${clientId}:${String(trueSlotNumber).toUpperCase()}`;
+    let prevStatus = slotStateMap.get(slotKey);
+
+    if (prevStatus === undefined) {
+      const { data: curSlot } = await supabase
+        .from('slots')
+        .select('status')
+        .eq('client_id', clientId)
+        .ilike('slot_number', trueSlotNumber)
+        .maybeSingle();
+
+      if (curSlot && curSlot.status !== undefined) {
+        prevStatus = Number(curSlot.status) === 1 ? 1 : 0;
+      } else {
+        prevStatus = 0; // Default slot state is Empty (0)
+      }
+    }
+
+    isTransition = (prevStatus !== status);
+    prevLabel = prevStatus === 1 ? 'Occupied' : 'Empty';
+
+    // Update tracked state for this slot
+    slotStateMap.set(slotKey, status);
+
+    if (isTransition) {
+      const transitionLog = {
+        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        client_id: clientId,
+        slot_number: trueSlotNumber,
+        status: status,
+        label: label,
+        previous_status: prevLabel,
+        is_occupied: isOccupied,
+        distance: distance,
+        timestamp: timestamp,
+        time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      };
+
+      if (!clientActivityLogs.has(clientId)) {
+        clientActivityLogs.set(clientId, []);
+      }
+      const clientLogs = clientActivityLogs.get(clientId);
+      clientLogs.unshift(transitionLog);
+      if (clientLogs.length > 50) clientLogs.pop();
+
+      console.log(`🎯 [STATE TRANSITION] Slot ${trueSlotNumber} (${clientId}): ${prevLabel} -> ${label} (dist: ${distance}mm)`);
+    } else {
+      console.log(`ℹ️ [TELEMETRY] Slot ${trueSlotNumber} (${clientId}) status unchanged (${label}, dist: ${distance}mm). Skipped activity log.`);
+    }
+
     // Step E: Update/Upsert Slot in Supabase immediately
     const slotPayload = {
       client_id: clientId,
@@ -2161,8 +2290,9 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
       .upsert(slotPayload, { onConflict: 'client_id,slot_number' });
 
     if (upsertErr) {
-      console.error(`❌ [Supabase Slot Upsert Error]: ${upsertErr.message}`);
+      console.error(`[TELEMETRY] Supabase Slot Upsert Error: ${upsertErr.message}`);
     } else {
+      console.log("[TELEMETRY] Supabase update successful");
       console.log(`🚗 [Telemetry ${source}] Slot ${trueSlotNumber} (${clientId}) -> ${label} (dist: ${distance}mm, device: ${targetDeviceId || 'N/A'})`);
     }
 
@@ -2195,13 +2325,78 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
         .eq('id', targetDeviceId);
 
       if (devUpdateErr) {
-        console.error(`❌ [Supabase Device Ping Error]: ${devUpdateErr.message}`);
+        console.error(`[TELEMETRY] Supabase Device Ping Error: ${devUpdateErr.message}`);
       }
+    }
+
+    // Step G: Realtime Broadcast Event to Admin & Client Dashboards
+    try {
+      const telemetryEvent = {
+        client_id: clientId,
+        slot_number: trueSlotNumber,
+        device_id: targetDeviceId,
+        status,
+        label,
+        distance,
+        timestamp,
+        is_transition: isTransition,
+        previous_status: prevLabel
+      };
+      const bChannel1 = supabase.channel(`telemetry:${clientId}`);
+      bChannel1.send({
+        type: 'broadcast',
+        event: 'telemetry',
+        payload: telemetryEvent
+      }).catch(bErr => console.error('[TELEMETRY] Broadcast error (telemetry):', bErr.message));
+
+      const bChannel2 = supabase.channel(`telemetry_broadcast:${clientId}`);
+      bChannel2.send({
+        type: 'broadcast',
+        event: 'telemetry',
+        payload: telemetryEvent
+      }).catch(bErr => console.error('[TELEMETRY] Broadcast error (telemetry_broadcast):', bErr.message));
+    } catch (bErr) {
+      console.error('[TELEMETRY] Broadcast exception:', bErr.message);
     }
   } else {
     // In-Memory Mock Fallback Mode
     clientId = clientId || 'C-1001';
     trueSlotNumber = trueSlotNumber || candidateSlotId || candidateDevId || 'slot1';
+
+    const slotKey = `${clientId}:${String(trueSlotNumber).toUpperCase()}`;
+    let prevStatus = slotStateMap.get(slotKey);
+    if (prevStatus === undefined) {
+      const mockSlot = mockSlots[clientId]?.[trueSlotNumber];
+      prevStatus = mockSlot ? (Number(mockSlot.status) === 1 ? 1 : 0) : 0;
+    }
+
+    isTransition = (prevStatus !== status);
+    prevLabel = prevStatus === 1 ? 'Occupied' : 'Empty';
+    slotStateMap.set(slotKey, status);
+
+    if (isTransition) {
+      const transitionLog = {
+        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        client_id: clientId,
+        slot_number: trueSlotNumber,
+        status: status,
+        label: label,
+        previous_status: prevLabel,
+        is_occupied: isOccupied,
+        distance: distance,
+        timestamp: timestamp,
+        time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      };
+
+      if (!clientActivityLogs.has(clientId)) {
+        clientActivityLogs.set(clientId, []);
+      }
+      const clientLogs = clientActivityLogs.get(clientId);
+      clientLogs.unshift(transitionLog);
+      if (clientLogs.length > 50) clientLogs.pop();
+
+      console.log(`🎯 [STATE TRANSITION MOCK] Slot ${trueSlotNumber} (${clientId}): ${prevLabel} -> ${label} (dist: ${distance}mm)`);
+    }
 
     if (!mockSlots[clientId]) mockSlots[clientId] = {};
     mockSlots[clientId][trueSlotNumber] = {
@@ -2228,7 +2423,9 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
     status,
     label,
     distance,
-    timestamp
+    timestamp,
+    is_transition: isTransition,
+    previous_status: prevLabel
   };
 }
 
@@ -2246,11 +2443,12 @@ function initMQTTListener() {
   });
 
   mqttClient.on('connect', () => {
-    console.log('📡 [MQTT Background Listener] Connected successfully to MQTT Broker.');
+    console.log('[MQTT] Connected');
     syncMQTTListeners();
   });
 
   mqttClient.on('message', async (topic, payload) => {
+    console.log('[MQTT] MESSAGE:', topic, payload.toString());
     try {
       await processIncomingTelemetry({
         topic,
@@ -2258,12 +2456,12 @@ function initMQTTListener() {
         source: 'MQTT'
       });
     } catch (err) {
-      console.error('❌ [MQTT Message Handling Error]:', err);
+      console.error('[TELEMETRY] MQTT Message Handling Error:', err.message);
     }
   });
 
   mqttClient.on('error', (err) => {
-    console.error('❌ [MQTT Error]:', err.message);
+    console.error('[TELEMETRY] MQTT Client Error:', err.message);
   });
 }
 
@@ -2277,7 +2475,7 @@ async function syncMQTTListeners() {
       mqttClient.subscribe(globalTopic, (err) => {
         if (!err) {
           activeSubscriptions.add(globalTopic);
-          console.log(`📡 [MQTT Subscribed] Listening to: ${globalTopic}`);
+          console.log('[MQTT] Subscribed:', globalTopic);
         }
       });
     }
@@ -2298,7 +2496,7 @@ async function syncMQTTListeners() {
           mqttClient.subscribe(subTopic, (err) => {
             if (!err) {
               activeSubscriptions.add(subTopic);
-              console.log(`📡 [MQTT Subscribed] Ready for client ${client.id}: ${subTopic}`);
+              console.log('[MQTT] Subscribed:', subTopic);
             }
           });
         }

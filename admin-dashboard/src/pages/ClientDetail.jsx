@@ -27,7 +27,9 @@ import {
   X,
   Clock,
   Battery,
-  Wifi
+  Wifi,
+  LayoutGrid,
+  List
 } from 'lucide-react';
 
 export default function ClientDetail() {
@@ -38,6 +40,8 @@ export default function ClientDetail() {
 
   // Active Tab state: 'overview' | 'slots' | 'devices'
   const [activeTab, setActiveTab] = useState('overview');
+  // Slots View Mode: 'cards' | 'table'
+  const [slotViewMode, setSlotViewMode] = useState('cards');
 
   // Helper to obtain a valid Bearer token header
   const getAuthHeader = async () => {
@@ -80,6 +84,9 @@ export default function ClientDetail() {
 
   // MQTT client ref (for client fallback mode)
   const mqttClientRef = useRef(null);
+
+  // Slot-level state tracking ref (slotId.toUpperCase() -> numericStatus: 0 | 1)
+  const previousSlotStatusRef = useRef(new Map());
 
   // Modals
   const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
@@ -136,11 +143,66 @@ export default function ClientDetail() {
     return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
-  const addLog = (slotId, label, isOcc, dist) => {
+  /**
+   * Records live activity log ONLY on genuine parking slot STATUS CHANGES:
+   * 1. Empty -> Occupied: Add ONE log entry
+   * 2. Occupied -> Empty: Add ONE log entry
+   * 3. Empty -> Empty: DO NOT ADD LOG
+   * 4. Occupied -> Occupied: DO NOT ADD LOG
+   * 5. Repeated MQTT telemetry messages with the same status: DO NOT ADD LOG
+   * 6. Distance changes while status remains the same: DO NOT ADD LOG
+   * 7. Dual MQTT & Supabase Realtime broadcast deduplication
+   */
+  const recordActivityLog = (slotId, label, isOcc, dist, eventTimestamp) => {
+    if (!slotId) return;
+    const slotKey = String(slotId).trim().toUpperCase();
+    const currentStatus = isOcc ? 1 : 0;
+    const prevStatus = previousSlotStatusRef.current.get(slotKey);
+
+    // If status has not changed, do NOT create a log entry
+    if (prevStatus !== undefined && prevStatus === currentStatus) {
+      return;
+    }
+
+    // If slot had never reported before, check if it's already in this state in the slots array
+    if (prevStatus === undefined) {
+      const existing = slots.find(s => String(s.slot_number).toUpperCase() === slotKey);
+      if (existing && ((existing.status === 1) === isOcc)) {
+        // Slot is already steady in this state; register without creating a redundant log
+        previousSlotStatusRef.current.set(slotKey, currentStatus);
+        return;
+      }
+    }
+
+    // A real transition occurred: Empty <-> Occupied
+    previousSlotStatusRef.current.set(slotKey, currentStatus);
+
+    const timeString = eventTimestamp 
+      ? new Date(eventTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : nowTime();
+
     setLogs(prev => {
-      const newLog = { id: Date.now() + Math.random(), slotId, label, isOcc, dist, time: nowTime() };
+      // Guard against rapid duplicate arrival (e.g. MQTT & Supabase broadcast arriving for same transition)
+      if (prev.length > 0) {
+        const top = prev[0];
+        if (top.slotId?.toUpperCase() === slotKey && top.isOcc === isOcc) {
+          return prev;
+        }
+      }
+      const newLog = {
+        id: Date.now() + Math.random(),
+        slotId: slotId,
+        label: isOcc ? 'Occupied' : 'Empty',
+        isOcc,
+        dist: (dist !== undefined && dist !== null && dist !== '' && dist !== '—') ? String(dist) : '—',
+        time: timeString
+      };
       return [newLog, ...prev].slice(0, 30);
     });
+  };
+
+  const addLog = (slotId, label, isOcc, dist, eventTimestamp) => {
+    recordActivityLog(slotId, label, isOcc, dist, eventTimestamp);
   };
 
   // 1. Fetch Client Profile & Configuration
@@ -180,6 +242,17 @@ export default function ClientDetail() {
       if (res.ok) {
         const data = await res.json();
         setSlots(data || []);
+        // Seed initial slot state tracking map so steady-state incoming telemetry doesn't trigger false transitions
+        if (data && data.length > 0) {
+          data.forEach(s => {
+            if (s.slot_number) {
+              const key = String(s.slot_number).toUpperCase();
+              if (!previousSlotStatusRef.current.has(key)) {
+                previousSlotStatusRef.current.set(key, s.status === 1 ? 1 : 0);
+              }
+            }
+          });
+        }
       }
     } catch (err) {
       console.warn('Error fetching client slots:', err);
@@ -223,6 +296,29 @@ export default function ClientDetail() {
     }
   };
 
+  // 5. Fetch Historical State-Transition Activity Logs
+  const fetchActivityLogs = async () => {
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch(`${API_URL}/clients/${clientId}/activity-logs`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data) && data.length > 0) {
+          setLogs(data.map(item => ({
+            id: item.id || Date.now() + Math.random(),
+            slotId: item.slot_number,
+            label: item.label || (item.status === 1 ? 'Occupied' : 'Empty'),
+            isOcc: item.is_occupied !== undefined ? item.is_occupied : (item.status === 1),
+            dist: (item.distance !== undefined && item.distance !== null && item.distance !== '' && item.distance !== '—') ? String(item.distance) : '—',
+            time: item.time || new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          })));
+        }
+      }
+    } catch (err) {
+      console.warn('Error fetching activity logs:', err);
+    }
+  };
+
   // Initial Load and Realtime Subscriptions
   useEffect(() => {
     setIsLoading(true);
@@ -230,7 +326,8 @@ export default function ClientDetail() {
       fetchClientProfile(),
       fetchClientSlots(),
       fetchClientDevices(),
-      fetchUnassignedDevices()
+      fetchUnassignedDevices(),
+      fetchActivityLogs()
     ]).finally(() => setIsLoading(false));
 
     // Supabase Realtime Channels
@@ -249,9 +346,9 @@ export default function ClientDetail() {
           } else if (payload.eventType === 'INSERT') {
             setSlots(prev => {
               const filtered = prev.filter(s => s.id !== payload.new.id && s.slot_number !== payload.new.slot_number);
-              return [...filtered, payload.new].sort((a, b) => a.slot_number.localeCompare(b.slot_number));
+              return [...filtered, payload.new].sort((a, b) => (a.slot_number || '').localeCompare(b.slot_number || '', undefined, { numeric: true, sensitivity: 'base' }));
             });
-            addLog(payload.new.slot_number, payload.new.label || 'Updated', payload.new.status === 1, payload.new.distance);
+            recordActivityLog(payload.new.slot_number, payload.new.label || (payload.new.status === 1 ? 'Occupied' : 'Empty'), payload.new.status === 1, payload.new.distance, payload.new.last_seen);
           } else if (payload.eventType === 'UPDATE') {
             setSlots(prev => prev.map(s => {
               if (s.id === payload.new.id || s.slot_number === payload.new.slot_number) {
@@ -259,7 +356,7 @@ export default function ClientDetail() {
               }
               return s;
             }));
-            addLog(payload.new.slot_number, payload.new.label || 'Updated', payload.new.status === 1, payload.new.distance);
+            recordActivityLog(payload.new.slot_number, payload.new.label || (payload.new.status === 1 ? 'Occupied' : 'Empty'), payload.new.status === 1, payload.new.distance, payload.new.last_seen);
           }
         })
         .subscribe();
@@ -295,13 +392,140 @@ export default function ClientDetail() {
         })
         .subscribe();
 
+      // Channel 4: Realtime Telemetry Broadcast from Backend
+      const broadcastChannel = supabase
+        .channel(`telemetry_broadcast:${clientId}`)
+        .on('broadcast', { event: 'telemetry' }, ({ payload }) => {
+          if (payload) {
+            const isOcc = payload.status === 1;
+            // Always update slot card visual display
+            setSlots(prev => prev.map(s => {
+              if (s.slot_number.toLowerCase() === String(payload.slot_number).toLowerCase()) {
+                return {
+                  ...s,
+                  status: payload.status,
+                  label: payload.label || (isOcc ? 'Occupied' : 'Empty'),
+                  distance: payload.distance,
+                  last_seen: payload.timestamp
+                };
+              }
+              return s;
+            }));
+
+            // Only record activity log if this was an actual status transition
+            if (payload.is_transition !== false) {
+              recordActivityLog(payload.slot_number, payload.label || (isOcc ? 'Occupied' : 'Empty'), isOcc, payload.distance, payload.timestamp);
+            }
+          }
+        })
+        .subscribe();
+
       return () => {
         supabase.removeChannel(slotsChannel);
         supabase.removeChannel(devicesChannel);
         supabase.removeChannel(clientChannel);
+        supabase.removeChannel(broadcastChannel);
       };
     }
   }, [clientId]);
+
+  // Live Real-Time MQTT WebSocket Listener for Admin Activity Log
+  useEffect(() => {
+    if (!clientId) return;
+
+    const brokerUrl = broker || 'wss://broker.emqx.io:8084/mqtt';
+    const mqttId = `parq_admin_detail_${clientId}_${Math.random().toString(16).slice(2, 8)}`;
+    let clientMqtt = null;
+
+    try {
+      clientMqtt = mqtt.connect(brokerUrl, {
+        clientId: mqttId,
+        clean: true,
+        reconnectPeriod: 4000
+      });
+      mqttClientRef.current = clientMqtt;
+
+      clientMqtt.on('connect', () => {
+        console.log(`[Admin Detail MQTT] Connected to ${brokerUrl}`);
+        clientMqtt.subscribe(`parq/${clientId}/#`);
+        clientMqtt.subscribe(`parq/+/status`);
+        clientMqtt.subscribe(`parq/#`);
+      });
+
+      clientMqtt.on('message', (msgTopic, payload) => {
+        try {
+          const str = payload ? payload.toString().trim() : '';
+          let data = {};
+          try {
+            data = JSON.parse(str);
+          } catch {
+            const raw = parseInt(str, 10);
+            data = { status: isNaN(raw) ? 0 : raw, distance: '—', label: raw === 1 ? 'Occupied' : 'Empty' };
+          }
+
+          const msgDevId = data.device_id || data.deviceId || null;
+          const msgSlotNum = data.slot_number || data.slot || null;
+          const parts = msgTopic.split('/').filter(Boolean);
+          const topicIdentifier = parts.length >= 2 ? parts[parts.length - 2] : null;
+
+          // Check relevance for this client:
+          const isClientTopic = msgTopic.includes(`/${clientId}/`);
+          const matchesDevice = (msgDevId && devices.some(d => d.id.toLowerCase() === msgDevId.toLowerCase())) ||
+                                (topicIdentifier && devices.some(d => d.id.toLowerCase() === topicIdentifier.toLowerCase()));
+          const matchesSlot = msgSlotNum && slots.some(s => s.slot_number.toLowerCase() === msgSlotNum.toLowerCase());
+
+          if (isClientTopic || matchesDevice || matchesSlot) {
+            let resolvedSlot = msgSlotNum;
+            if (!resolvedSlot && (msgDevId || topicIdentifier)) {
+              const targetId = (msgDevId || topicIdentifier).toLowerCase();
+              const slotMatch = slots.find(s => s.device_id && s.device_id.toLowerCase() === targetId);
+              if (slotMatch) resolvedSlot = slotMatch.slot_number;
+            }
+            if (!resolvedSlot && slots.length > 0) {
+              resolvedSlot = slots[0].slot_number;
+            }
+            if (!resolvedSlot) resolvedSlot = 'A1';
+
+            const rawDist = (data.distance !== undefined && data.distance !== null && data.distance !== '' && data.distance !== '—') ? Number(data.distance) : NaN;
+            let isOcc = data.status === 1 || data.status === '1' || data.label?.toLowerCase() === 'occupied';
+            if (data.status === 0 || data.status === '0' || data.label?.toLowerCase() === 'empty') {
+              isOcc = false;
+            } else if (!isNaN(rawDist) && rawDist > 0 && rawDist < 350) {
+              isOcc = true;
+            } else if (!isNaN(rawDist) && rawDist >= 350) {
+              isOcc = false;
+            }
+
+            const label = data.label || (isOcc ? 'Occupied' : 'Empty');
+            const dist = (!isNaN(rawDist) && rawDist > 0) ? String(Math.round(rawDist)) : (data.distance ? String(data.distance) : '—');
+
+            // Always update slot state in memory for live distance and heartbeat freshness
+            setSlots(prev => prev.map(s => {
+              if (s.slot_number.toLowerCase() === resolvedSlot.toLowerCase()) {
+                return { ...s, status: isOcc ? 1 : 0, label, distance: dist, last_seen: new Date().toISOString() };
+              }
+              return s;
+            }));
+
+            // Record activity log ONLY on genuine status transition
+            recordActivityLog(resolvedSlot, label, isOcc, dist);
+          }
+        } catch (err) {
+          console.warn('[Admin Detail MQTT] Error processing message:', err);
+        }
+      });
+
+      clientMqtt.on('error', (err) => {
+        console.warn('[Admin Detail MQTT] Error:', err.message);
+      });
+    } catch (e) {
+      console.warn('[Admin Detail MQTT] Setup failed:', e);
+    }
+
+    return () => {
+      if (clientMqtt) clientMqtt.end();
+    };
+  }, [clientId, devices, slots, broker]);
 
   // Periodic safety refresh every 10 seconds for devices ping/health
   useEffect(() => {
@@ -810,6 +1034,10 @@ export default function ClientDetail() {
       if (slotStatusFilter === 'Empty') return matchSearch && Number(s.status) === 0;
       if (slotStatusFilter === 'Occupied') return matchSearch && Number(s.status) === 1;
       return matchSearch;
+    }).sort((a, b) => {
+      const aName = String(a.slot_number || a.name || '');
+      const bName = String(b.slot_number || b.name || '');
+      return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
     });
   }, [slots, slotSearch, slotStatusFilter]);
 
@@ -1093,50 +1321,82 @@ export default function ClientDetail() {
           </div>
 
           {/* Search & Filter Bar */}
-          <div className="filter-bar" style={{ marginBottom: '1rem' }}>
-            <div className="search-wrapper" style={{ flex: 2 }}>
-              <Search size={16} />
-              <input 
-                className="input-field" 
-                placeholder="Search slot number or assigned device ID..." 
-                value={slotSearch}
-                onChange={e => setSlotSearch(e.target.value)}
-              />
+          <div className="filter-bar" style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', flex: 1, minWidth: '260px' }}>
+              <div className="search-wrapper" style={{ flex: 2 }}>
+                <Search size={16} />
+                <input 
+                  className="input-field" 
+                  placeholder="Search slot number or assigned device ID..." 
+                  value={slotSearch}
+                  onChange={e => setSlotSearch(e.target.value)}
+                />
+              </div>
+              <select 
+                className="filter-select"
+                value={slotStatusFilter}
+                onChange={e => setSlotStatusFilter(e.target.value)}
+                style={{ flex: 1, minWidth: '130px' }}
+              >
+                <option value="All">All Statuses</option>
+                <option value="Empty">Empty Only</option>
+                <option value="Occupied">Occupied Only</option>
+              </select>
             </div>
-            <select 
-              className="filter-select"
-              value={slotStatusFilter}
-              onChange={e => setSlotStatusFilter(e.target.value)}
-            >
-              <option value="All">All Statuses</option>
-              <option value="Empty">Empty Only</option>
-              <option value="Occupied">Occupied Only</option>
-            </select>
+
+            {/* View Mode Switcher */}
+            <div style={{ 
+              display: 'flex', 
+              gap: '2px', 
+              background: 'var(--neutral-bg)', 
+              padding: '3px', 
+              borderRadius: '8px', 
+              border: '1px solid var(--surface-border)' 
+            }}>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setSlotViewMode('cards')}
+                title="Cards View"
+                style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '6px',
+                  background: slotViewMode === 'cards' ? 'var(--surface-color)' : 'transparent',
+                  color: slotViewMode === 'cards' ? 'var(--primary-accent)' : 'var(--text-secondary)',
+                  boxShadow: slotViewMode === 'cards' ? '0 1px 3px rgba(0,0,0,0.06)' : 'none'
+                }}
+              >
+                <LayoutGrid size={16} />
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setSlotViewMode('table')}
+                title="Table View"
+                style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '6px',
+                  background: slotViewMode === 'table' ? 'var(--surface-color)' : 'transparent',
+                  color: slotViewMode === 'table' ? 'var(--primary-accent)' : 'var(--text-secondary)',
+                  boxShadow: slotViewMode === 'table' ? '0 1px 3px rgba(0,0,0,0.06)' : 'none'
+                }}
+              >
+                <List size={16} />
+              </button>
+            </div>
           </div>
 
-          {/* Slots Table */}
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Slot Number</th>
-                <th>Status</th>
-                <th>Assigned Device</th>
-                <th>Distance</th>
-                <th>Last Seen</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
+          {/* Conditional Rendering: Compact Cards or Detailed Table */}
+          {slotViewMode === 'cards' ? (
+            <div className="slots-grid">
               {filteredSlots.length === 0 ? (
-                <tr>
-                  <td colSpan="6">
-                    <div className="empty-message">
-                      {slots.length === 0 
-                        ? `No slots configured for ${client?.name || clientId} yet. Click "+ Add Slot" above to create one.` 
-                        : 'No slots match the search query.'}
-                    </div>
-                  </td>
-                </tr>
+                <div className="empty-message" style={{ gridColumn: '1 / -1', padding: '3rem' }}>
+                  {slots.length === 0 
+                    ? `No slots configured for ${client?.name || clientId} yet. Click "+ Add Slot" above to create one.` 
+                    : 'No slots match the search query.'}
+                </div>
               ) : (
                 filteredSlots.map(s => {
                   const isOcc = Number(s.status) === 1;
@@ -1144,91 +1404,178 @@ export default function ClientDetail() {
                   const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
 
                   return (
-                    <tr key={s.id || s.slot_number}>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.95rem' }}>
-                        {s.slot_number}
-                      </td>
-                      <td>
+                    <div key={s.id || s.slot_number} className="slot-card">
+                      <div className="slot-card-header">
+                        <span className="slot-card-number">{s.slot_number}</span>
                         <button
                           onClick={() => handleToggleSlotStatus(s)}
                           className={`badge ${isOcc ? 'occupied' : 'empty'}`}
-                          style={{ cursor: 'pointer', border: 'none', textAlign: 'left', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                          style={{ cursor: 'pointer', border: 'none' }}
                           title="Click to manually toggle status"
                         >
-                          {isOcc ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
+                          {isOcc ? <AlertCircle size={12} /> : <CheckCircle2 size={12} />}
                           {s.label || (isOcc ? 'Occupied' : 'Empty')}
                         </button>
-                      </td>
-                      <td>
-                        {s.device_id ? (
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <span 
-                              className="badge" 
-                              style={{ 
-                                fontFamily: 'var(--font-mono)', 
-                                fontSize: '0.78rem', 
-                                color: '#a855f7', 
-                                background: 'rgba(168, 85, 247, 0.08)', 
-                                borderColor: 'rgba(168, 85, 247, 0.25)', 
-                                padding: '0.25rem 0.55rem' 
-                              }}
-                            >
-                              <Cpu size={12} style={{ marginRight: '0.25rem' }} />
-                              {s.device_id}
-                            </span>
-                            <button 
-                              className="btn-icon" 
-                              onClick={() => handleQuickUnassignSlotDevice(s)} 
-                              title="Unassign device from this slot"
-                              style={{ color: '#ef4444' }}
-                            >
-                              <Unlink size={13} />
-                            </button>
-                          </div>
-                        ) : (
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-                              Unassigned
-                            </span>
-                            <button 
-                              className="btn-icon" 
-                              onClick={() => handleOpenEditSlotModal(s)}
-                              title="Assign a device to this slot"
-                              style={{ color: 'var(--primary-accent)' }}
-                            >
-                              <Link size={13} />
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ fontFamily: 'var(--font-mono)' }}>{dist}</td>
-                      <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
-                        {timeStr}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
-                          <button 
-                            className="btn-icon" 
-                            onClick={() => handleOpenEditSlotModal(s)} 
-                            title="Edit Slot"
-                          >
-                            <Edit2 size={15} />
-                          </button>
-                          <button 
-                            className="btn-icon btn-danger-text" 
-                            onClick={() => handleDeleteSlot(s)} 
-                            title="Delete Slot"
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                      </div>
+
+                      <div className="slot-card-meta">
+                        <div className="slot-card-meta-row">
+                          <span>Device:</span>
+                          <span style={{ 
+                            fontFamily: 'var(--font-mono)', 
+                            fontWeight: 600, 
+                            color: s.device_id ? '#a855f7' : 'var(--text-secondary)',
+                            fontSize: '0.78rem'
+                          }}>
+                            {s.device_id || 'Unassigned'}
+                          </span>
                         </div>
-                      </td>
-                    </tr>
+                        <div className="slot-card-meta-row">
+                          <span>Distance:</span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 500 }}>{dist}</span>
+                        </div>
+                        <div className="slot-card-meta-row">
+                          <span>Last Seen:</span>
+                          <span style={{ fontSize: '0.75rem' }}>{timeStr}</span>
+                        </div>
+                      </div>
+
+                      <div className="slot-card-actions">
+                        <button 
+                          className="btn-icon" 
+                          onClick={() => handleOpenEditSlotModal(s)} 
+                          title="Edit Slot"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                        <button 
+                          className="btn-icon btn-danger-text" 
+                          onClick={() => handleDeleteSlot(s)} 
+                          title="Delete Slot"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
+            </div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Slot Number</th>
+                  <th>Status</th>
+                  <th>Assigned Device</th>
+                  <th>Distance</th>
+                  <th>Last Seen</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSlots.length === 0 ? (
+                  <tr>
+                    <td colSpan="6">
+                      <div className="empty-message">
+                        {slots.length === 0 
+                          ? `No slots configured for ${client?.name || clientId} yet. Click "+ Add Slot" above to create one.` 
+                          : 'No slots match the search query.'}
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSlots.map(s => {
+                    const isOcc = Number(s.status) === 1;
+                    const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—';
+                    const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+
+                    return (
+                      <tr key={s.id || s.slot_number}>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.95rem' }}>
+                          {s.slot_number}
+                        </td>
+                        <td>
+                          <button
+                            onClick={() => handleToggleSlotStatus(s)}
+                            className={`badge ${isOcc ? 'occupied' : 'empty'}`}
+                            style={{ cursor: 'pointer', border: 'none', textAlign: 'left', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                            title="Click to manually toggle status"
+                          >
+                            {isOcc ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
+                            {s.label || (isOcc ? 'Occupied' : 'Empty')}
+                          </button>
+                        </td>
+                        <td>
+                          {s.device_id ? (
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                              <span 
+                                className="badge" 
+                                style={{ 
+                                  fontFamily: 'var(--font-mono)', 
+                                  fontSize: '0.78rem', 
+                                  color: '#a855f7', 
+                                  background: 'rgba(168, 85, 247, 0.08)', 
+                                  borderColor: 'rgba(168, 85, 247, 0.25)', 
+                                  padding: '0.25rem 0.55rem' 
+                                }}
+                              >
+                                <Cpu size={12} style={{ marginRight: '0.25rem' }} />
+                                {s.device_id}
+                              </span>
+                              <button 
+                                className="btn-icon btn-danger-text" 
+                                onClick={() => handleQuickUnassignSlotDevice(s)} 
+                                title="Unassign device from this slot"
+                              >
+                                <Unlink size={13} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                                Unassigned
+                              </span>
+                              <button 
+                                className="btn-icon" 
+                                onClick={() => handleOpenEditSlotModal(s)} 
+                                title="Assign a device to this slot"
+                                style={{ color: 'var(--primary-accent)' }}
+                              >
+                                <Link size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)' }}>{dist}</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                          {timeStr}
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                            <button 
+                              className="btn-icon" 
+                              onClick={() => handleOpenEditSlotModal(s)} 
+                              title="Edit Slot"
+                            >
+                              <Edit2 size={15} />
+                            </button>
+                            <button 
+                              className="btn-icon btn-danger-text" 
+                              onClick={() => handleDeleteSlot(s)} 
+                              title="Delete Slot"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 
@@ -1420,14 +1767,16 @@ export default function ClientDetail() {
       )}
 
       {/* ======================================================== */}
-      {/* MODAL: ADD SLOT                                          */}
+      {/* MODAL: ADD SLOT (Requirement #4)                         */}
       {/* ======================================================== */}
       {isAddSlotModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Add Slot for {client?.name || clientId}</h3>
-              <button className="modal-close" onClick={() => setIsAddSlotModalOpen(false)}>
+              <h3 className="modal-title">
+                <CarFront size={18} style={{ color: 'var(--primary-accent)' }} /> Add Parking Slot
+              </h3>
+              <button className="modal-close" onClick={() => setIsAddSlotModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1439,11 +1788,11 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
-                <label>Slot ID / Slot Number *</label>
+              <div className="form-group">
+                <label>Slot ID / Slot Number <span className="req">*</span></label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   placeholder="e.g. A1, A2, B01" 
                   value={slotFormNumber}
                   onChange={e => setSlotFormNumber(e.target.value)}
@@ -1452,7 +1801,7 @@ export default function ClientDetail() {
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Assign Hardware Device (Optional)</label>
                 <select 
                   className="filter-select"
@@ -1486,7 +1835,7 @@ export default function ClientDetail() {
                 </select>
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Initial Status</label>
                 <select 
                   className="filter-select"
@@ -1517,10 +1866,12 @@ export default function ClientDetail() {
       {/* ======================================================== */}
       {isEditSlotModalOpen && editingSlot && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Edit Slot: {editingSlot.slot_number}</h3>
-              <button className="modal-close" onClick={() => setIsEditSlotModalOpen(false)}>
+              <h3 className="modal-title">
+                <Edit2 size={18} style={{ color: 'var(--primary-accent)' }} /> Edit Slot: {editingSlot.slot_number}
+              </h3>
+              <button className="modal-close" onClick={() => setIsEditSlotModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1532,11 +1883,11 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
-                <label>Slot Number / ID *</label>
+              <div className="form-group">
+                <label>Slot Number / ID <span className="req">*</span></label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={slotFormNumber}
                   onChange={e => setSlotFormNumber(e.target.value)}
                   style={{ textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}
@@ -1544,7 +1895,7 @@ export default function ClientDetail() {
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Assigned Device</label>
                 <select 
                   className="filter-select"
@@ -1574,7 +1925,7 @@ export default function ClientDetail() {
                 </select>
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Status</label>
                 <select 
                   className="filter-select"
@@ -1605,10 +1956,12 @@ export default function ClientDetail() {
       {/* ======================================================== */}
       {isRegisterDeviceModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Register Device for {client?.name || clientId}</h3>
-              <button className="modal-close" onClick={() => setIsRegisterDeviceModalOpen(false)}>
+              <h3 className="modal-title">
+                <Cpu size={18} style={{ color: 'var(--primary-accent)' }} /> Register Device for {client?.name || clientId}
+              </h3>
+              <button className="modal-close" onClick={() => setIsRegisterDeviceModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1620,11 +1973,11 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
-                <label>Device ID * (Hardware Identifier)</label>
+              <div className="form-group">
+                <label>Device ID <span className="req">*</span> (Hardware Identifier)</label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   placeholder="e.g. ESP32_PRO_02" 
                   value={deviceFormId}
                   onChange={e => setDeviceFormId(e.target.value)}
@@ -1633,11 +1986,11 @@ export default function ClientDetail() {
                 />
               </div>
 
-              <div className="auth-field-group">
-                <label>Device Name *</label>
+              <div className="form-group">
+                <label>Device Name <span className="req">*</span></label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   placeholder="e.g. ICEM Parking Sensor" 
                   value={deviceFormName}
                   onChange={e => setDeviceFormName(e.target.value)}
@@ -1645,17 +1998,17 @@ export default function ClientDetail() {
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Sensor Type</label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={deviceFormType}
                   onChange={e => setDeviceFormType(e.target.value)}
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Initial Slot Assignment (Optional)</label>
                 <select 
                   className="filter-select"
@@ -1672,7 +2025,7 @@ export default function ClientDetail() {
                 </select>
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Device Status</label>
                 <select 
                   className="filter-select"
@@ -1703,10 +2056,12 @@ export default function ClientDetail() {
       {/* ======================================================== */}
       {isAssignExistingModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Assign Device to {client?.name || clientId}</h3>
-              <button className="modal-close" onClick={() => setIsAssignExistingModalOpen(false)}>
+              <h3 className="modal-title">
+                <Link size={18} style={{ color: 'var(--primary-accent)' }} /> Assign Device to {client?.name || clientId}
+              </h3>
+              <button className="modal-close" onClick={() => setIsAssignExistingModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1718,8 +2073,8 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
-                <label>Select Unassigned Hardware Device *</label>
+              <div className="form-group">
+                <label>Select Unassigned Hardware Device <span className="req">*</span></label>
                 <select 
                   className="filter-select"
                   value={selectedExistingDeviceId}
@@ -1740,7 +2095,7 @@ export default function ClientDetail() {
                 </select>
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Assign to Slot (Optional)</label>
                 <select 
                   className="filter-select"
@@ -1775,10 +2130,12 @@ export default function ClientDetail() {
       {/* ======================================================== */}
       {isEditDeviceModalOpen && editingDevice && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Edit Device: {editingDevice.id}</h3>
-              <button className="modal-close" onClick={() => setIsEditDeviceModalOpen(false)}>
+              <h3 className="modal-title">
+                <Edit2 size={18} style={{ color: 'var(--primary-accent)' }} /> Edit Device: {editingDevice.id}
+              </h3>
+              <button className="modal-close" onClick={() => setIsEditDeviceModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1790,39 +2147,39 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Device ID</label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={editingDevice.id} 
                   disabled 
                   style={{ opacity: 0.7, fontFamily: 'var(--font-mono)' }} 
                 />
               </div>
 
-              <div className="auth-field-group">
-                <label>Device Name *</label>
+              <div className="form-group">
+                <label>Device Name <span className="req">*</span></label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={deviceFormName}
                   onChange={e => setDeviceFormName(e.target.value)}
                   required
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Sensor Type</label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={deviceFormType}
                   onChange={e => setDeviceFormType(e.target.value)}
                 />
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Assigned Slot</label>
                 <select 
                   className="filter-select"
@@ -1839,7 +2196,7 @@ export default function ClientDetail() {
                 </select>
               </div>
 
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Device Status</label>
                 <select 
                   className="filter-select"
@@ -1866,14 +2223,16 @@ export default function ClientDetail() {
       )}
 
       {/* ======================================================== */}
-      {/* MODAL: EDIT CLIENT INFO                                  */}
+      {/* MODAL: EDIT CLIENT INFO (Requirement #3)                  */}
       {/* ======================================================== */}
       {isEditClientModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Edit Client Information</h3>
-              <button className="modal-close" onClick={() => setIsEditClientModalOpen(false)}>
+              <h3 className="modal-title">
+                <Edit2 size={18} style={{ color: 'var(--primary-accent)' }} /> Edit Client Information
+              </h3>
+              <button className="modal-close" onClick={() => setIsEditClientModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -1885,48 +2244,55 @@ export default function ClientDetail() {
                 </div>
               )}
 
-              <div className="auth-field-group">
-                <label>Organization / Client Name *</label>
+              <div className="form-group">
+                <label>Organization / Client Name <span className="req">*</span></label>
                 <input 
                   type="text" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={clientFormName}
                   onChange={e => setClientFormName(e.target.value)}
+                  placeholder="e.g. ICEM"
                   required
                 />
               </div>
 
-              <div className="auth-field-group">
-                <label>Login Email</label>
+              <div className="form-group">
+                <label>Login Email <span className="req">*</span></label>
                 <input 
                   type="email" 
-                  className="auth-input" 
+                  className="input-field" 
                   value={clientFormEmail}
                   onChange={e => setClientFormEmail(e.target.value)}
+                  placeholder="client@icem.com"
+                  required
                 />
               </div>
 
-              <div className="auth-field-group">
-                <label>Phone Number</label>
-                <input 
-                  type="text" 
-                  className="auth-input" 
-                  value={clientFormPhone}
-                  onChange={e => setClientFormPhone(e.target.value)}
-                />
+              <div className="form-grid-2">
+                <div className="form-group">
+                  <label>Phone Number</label>
+                  <input 
+                    type="text" 
+                    className="input-field" 
+                    value={clientFormPhone}
+                    onChange={e => setClientFormPhone(e.target.value)}
+                    placeholder="+1 555-0199"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>Location / Facility</label>
+                  <input 
+                    type="text" 
+                    className="input-field" 
+                    value={clientFormLocation}
+                    onChange={e => setClientFormLocation(e.target.value)}
+                    placeholder="Pune Campus"
+                  />
+                </div>
               </div>
 
-              <div className="auth-field-group">
-                <label>Location / Facility</label>
-                <input 
-                  type="text" 
-                  className="auth-input" 
-                  value={clientFormLocation}
-                  onChange={e => setClientFormLocation(e.target.value)}
-                />
-              </div>
-
-              <div className="auth-field-group">
+              <div className="form-group">
                 <label>Access Status</label>
                 <select 
                   className="filter-select"

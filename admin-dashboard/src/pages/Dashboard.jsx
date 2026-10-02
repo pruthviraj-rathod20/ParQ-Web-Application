@@ -207,7 +207,7 @@ export default function Dashboard() {
     const inactiveDevicesCount = totalDevicesCount - activeDevicesCount;
 
     return [
-      { title: 'Total Clients', value: totalClientsCount, desc: 'Registered Organizations', icon: Users, color: 'var(--primary-color)' },
+      { title: 'Total Clients', value: totalClientsCount, desc: 'Registered Organizations', icon: Users, color: '#3b82f6' },
       { title: 'Total Devices', value: totalDevicesCount, desc: 'Monitored hardware nodes', icon: Cpu, color: '#a855f7' },
       { title: 'Active Devices', value: activeDevicesCount, desc: 'Broadcasting live MQTT pings', icon: Activity, color: '#22c55e' },
       { title: 'Inactive Devices', value: inactiveDevicesCount, desc: 'Offline or disconnected', icon: AlertCircle, color: '#ef4444' },
@@ -599,17 +599,19 @@ export default function Dashboard() {
                   <td>
                     <div style={{ display: 'flex', gap: '0.5rem' }}>
                       <button 
-                        className="btn btn-secondary"
+                        className="btn-icon"
                         onClick={() => handleOpenEditModal(device)}
                         title="Edit Device"
+                        aria-label="Edit Device"
                       >
                         <Settings size={16} />
                       </button>
                       <button 
-                        className="btn btn-secondary"
+                        className="btn-icon"
                         style={{ color: 'var(--occupied-text, #ef4444)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
                         onClick={() => handleDeleteDevice(device.id)}
                         title="Delete Device"
+                        aria-label="Delete Device"
                       >
                         <Trash2 size={16} />
                       </button>
@@ -628,9 +630,10 @@ export default function Dashboard() {
           <div className="modal-content" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">
+                <Cpu size={18} style={{ color: 'var(--primary-accent)' }} />
                 {editingDevice ? `Edit Device: ${editingDevice.id}` : 'Add New Hardware Device'}
               </h3>
-              <button className="modal-close" onClick={() => setIsModalOpen(false)}>
+              <button className="modal-close" onClick={() => setIsModalOpen(false)} aria-label="Close modal">
                 <X size={18} />
               </button>
             </div>
@@ -644,7 +647,7 @@ export default function Dashboard() {
               )}
 
               <div className="form-group">
-                <label>Device ID</label>
+                <label>Device ID <span className="req">*</span></label>
                 <input 
                   type="text"
                   className="input-field"
@@ -652,27 +655,28 @@ export default function Dashboard() {
                   value={formId}
                   onChange={e => setFormId(e.target.value)}
                   style={{ textTransform: 'uppercase' }}
+                  required
                 />
               </div>
 
               <div className="form-group">
-                <label>Device Friendly Name</label>
+                <label>Device Friendly Name <span className="req">*</span></label>
                 <input 
                   type="text"
                   className="input-field"
                   placeholder="e.g. South Lot Camera 3"
                   value={formName}
                   onChange={e => setFormName(e.target.value)}
+                  required
                 />
               </div>
 
               <div className="form-group">
                 <label>Device Type</label>
                 <select 
-                  className="filter-select"
+                  className="input-field"
                   value={formType}
                   onChange={e => setFormType(e.target.value)}
-                  style={{ width: '100%' }}
                 >
                   <option value="Ultrasonic Slot Sensor">Ultrasonic Slot Sensor</option>
                   <option value="HD Camera Slot Monitor">HD Camera Slot Monitor</option>
@@ -686,10 +690,9 @@ export default function Dashboard() {
               <div className="form-group">
                 <label>Initial Status</label>
                 <select 
-                  className="filter-select"
+                  className="input-field"
                   value={formStatus}
                   onChange={e => setFormStatus(e.target.value)}
-                  style={{ width: '100%' }}
                 >
                   <option value="Active">Active</option>
                   <option value="Inactive">Inactive</option>
