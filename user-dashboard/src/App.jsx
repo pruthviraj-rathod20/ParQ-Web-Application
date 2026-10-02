@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
 import mqtt from 'mqtt';
 import { 
@@ -18,6 +18,32 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import carParkedImg from './assets/car_parked.png';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
+
+/**
+ * Natural sorting comparator for parking slots (e.g. A1, A2, A3, A4, A5, A10, etc.)
+ * Compares alphanumeric slot strings naturally so that numeric tokens are sorted
+ * by value (e.g. A2 before A10) rather than standard ASCII order.
+ */
+const naturalSlotCompare = (a, b) => {
+  const extractKey = (item) => {
+    if (!item) return '';
+    if (Array.isArray(item)) {
+      return String(item[0] || (item[1] && (item[1].slot_number || item[1].name)) || '');
+    }
+    if (typeof item === 'object') {
+      return String(item.slot_number || item.name || item.id || '');
+    }
+    return String(item);
+  };
+
+  const aName = extractKey(a);
+  const bName = extractKey(b);
+
+  return aName.localeCompare(bName, undefined, {
+    numeric: true,
+    sensitivity: 'base'
+  });
+};
 
 /**
  * Root Application Router
@@ -133,9 +159,18 @@ function ClientDashboardView({ overrideKey }) {
     return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
+  // Naturally sorted slots array (A1, A2, A3, A4, A5, A10, etc.)
+  // Automatically re-evaluates whenever slots are loaded or updated in real-time
+  // (via Initial fetch, Supabase Realtime, MQTT, or 5-second polling).
+  // Ensures slot card position NEVER changes when slot status flips between Empty and Occupied.
+  const sortedSlots = useMemo(() => {
+    return Object.values(slots).sort(naturalSlotCompare);
+  }, [slots]);
+
   const formatSlotsData = (slotsList) => {
+    const sorted = [...(slotsList || [])].sort(naturalSlotCompare);
     const map = {};
-    (slotsList || []).forEach(s => {
+    sorted.forEach(s => {
       const isOcc = s.status === 1;
       const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
       const label = s.label || (isOcc ? 'Occupied' : 'Empty');
@@ -777,24 +812,27 @@ function ClientDashboardView({ overrideKey }) {
         </div>
       ) : (
         <div className="slot-grid">
-          {Object.entries(slots).map(([slotNum, s]) => (
-            <div key={slotNum} className={`slot-card ${s.status === 1 ? 'occupied' : 'empty'}`}>
-              <div className="slot-head">
-                <span className="slot-name">{slotNum.toUpperCase()}</span>
-                <span className="slot-badge">{s.label}</span>
+          {sortedSlots.map((s) => {
+            const slotNum = s.slot_number || s.name || s.id;
+            return (
+              <div key={s.id || slotNum} className={`slot-card ${s.status === 1 ? 'occupied' : 'empty'}`}>
+                <div className="slot-head">
+                  <span className="slot-name">{String(slotNum).toUpperCase()}</span>
+                  <span className="slot-badge">{s.label}</span>
+                </div>
+                <div className="slot-body">
+                  {s.status === 1 ? (
+                    <img src={carParkedImg} className="slot-icon" alt="Occupied" style={{ height: '72px', width: 'auto', objectFit: 'contain' }} />
+                  ) : (
+                    <CarFront size={64} className="slot-icon" strokeWidth={1.5} />
+                  )}
+                  <div className="slot-label">{s.label}</div>
+                  <div className="slot-dist">{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</div>
+                  <div className="slot-time">updated {s.lastSeen}</div>
+                </div>
               </div>
-              <div className="slot-body">
-                {s.status === 1 ? (
-                  <img src={carParkedImg} className="slot-icon" alt="Occupied" style={{ height: '72px', width: 'auto', objectFit: 'contain' }} />
-                ) : (
-                  <CarFront size={64} className="slot-icon" strokeWidth={1.5} />
-                )}
-                <div className="slot-label">{s.label}</div>
-                <div className="slot-dist">{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</div>
-                <div className="slot-time">updated {s.lastSeen}</div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
