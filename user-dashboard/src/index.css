@@ -16,6 +16,10 @@
   --empty-bg: #f0fdf4;             /* Soft mint empty state */
   --empty-border: #bbf7d0;
   --empty-text: #16a34a;           /* Clear professional green */
+
+  --maint-bg: #fffbeb;             /* Soft amber maintenance state */
+  --maint-border: #fcd34d;
+  --maint-text: #b45309;           /* Clear professional amber/orange */
   
   --font-sans: 'Inter', sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
@@ -39,6 +43,10 @@
     --empty-bg: rgba(22, 163, 74, 0.15);
     --empty-border: rgba(22, 163, 74, 0.3);
     --empty-text: #4ade80;
+
+    --maint-bg: rgba(245, 158, 11, 0.15);
+    --maint-border: rgba(245, 158, 11, 0.3);
+    --maint-text: #fbbf24;
 
     --neutral-bg: rgba(148, 163, 184, 0.1);
     --neutral-border: rgba(148, 163, 184, 0.2);
@@ -139,7 +147,7 @@ body {
 /* Summary Grid */
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 1.5rem;
   margin-bottom: 2.5rem;
 }
@@ -182,6 +190,7 @@ body {
 .val-total { color: var(--text-primary); }
 .val-empty { color: var(--empty-text); }
 .val-occupied { color: var(--occupied-text); }
+.val-maint { color: var(--maint-text); }
 
 /* Slot Grid */
 .slot-grid {
@@ -208,6 +217,11 @@ body {
 .slot-card.empty {
   background: var(--empty-bg);
   border-color: var(--empty-border);
+}
+
+.slot-card.maintenance {
+  background: var(--maint-bg);
+  border-color: var(--maint-border);
 }
 
 .slot-card:hover {
@@ -255,6 +269,20 @@ body {
   background: #dcfce7;
   color: var(--empty-text);
   border-color: var(--empty-border);
+}
+
+.slot-card.maintenance .slot-badge {
+  background: #fef3c7;
+  color: var(--maint-text);
+  border-color: var(--maint-border);
+}
+
+@media (prefers-color-scheme: dark) {
+  .slot-card.maintenance .slot-badge {
+    background: rgba(245, 158, 11, 0.25);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.4);
+  }
 }
 
 .slot-body {

@@ -29,7 +29,8 @@ import {
   Battery,
   Wifi,
   LayoutGrid,
-  List
+  List,
+  Wrench
 } from 'lucide-react';
 
 export default function ClientDetail() {
@@ -153,10 +154,21 @@ export default function ClientDetail() {
    * 6. Distance changes while status remains the same: DO NOT ADD LOG
    * 7. Dual MQTT & Supabase Realtime broadcast deduplication
    */
-  const recordActivityLog = (slotId, label, isOcc, dist, eventTimestamp) => {
+  const recordActivityLog = (slotId, label, isOcc, dist, eventTimestamp, statusOverride) => {
     if (!slotId) return;
     const slotKey = String(slotId).trim().toUpperCase();
-    const currentStatus = isOcc ? 1 : 0;
+
+    let currentStatus = 0;
+    if (statusOverride !== undefined) {
+      currentStatus = Number(statusOverride);
+    } else if (label?.toLowerCase() === 'maintenance') {
+      currentStatus = 2;
+    } else if (isOcc || label?.toLowerCase() === 'occupied') {
+      currentStatus = 1;
+    } else {
+      currentStatus = 0;
+    }
+
     const prevStatus = previousSlotStatusRef.current.get(slotKey);
 
     // If status has not changed, do NOT create a log entry
@@ -167,34 +179,38 @@ export default function ClientDetail() {
     // If slot had never reported before, check if it's already in this state in the slots array
     if (prevStatus === undefined) {
       const existing = slots.find(s => String(s.slot_number).toUpperCase() === slotKey);
-      if (existing && ((existing.status === 1) === isOcc)) {
-        // Slot is already steady in this state; register without creating a redundant log
+      if (existing && (Number(existing.status) === currentStatus || (currentStatus === 2 && existing.label?.toLowerCase() === 'maintenance'))) {
         previousSlotStatusRef.current.set(slotKey, currentStatus);
         return;
       }
     }
 
-    // A real transition occurred: Empty <-> Occupied
+    // A real transition occurred: Empty <-> Occupied <-> Maintenance
     previousSlotStatusRef.current.set(slotKey, currentStatus);
 
     const timeString = eventTimestamp 
       ? new Date(eventTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       : nowTime();
 
+    const displayLabel = currentStatus === 2 ? 'Maintenance' : (currentStatus === 1 ? 'Occupied' : 'Empty');
+    const displayDist = currentStatus === 2 ? '—' : ((dist !== undefined && dist !== null && dist !== '' && dist !== '—') ? String(dist) : '—');
+
     setLogs(prev => {
-      // Guard against rapid duplicate arrival (e.g. MQTT & Supabase broadcast arriving for same transition)
+      // Guard against rapid duplicate arrival
       if (prev.length > 0) {
         const top = prev[0];
-        if (top.slotId?.toUpperCase() === slotKey && top.isOcc === isOcc) {
+        if (top.slotId?.toUpperCase() === slotKey && top.status === currentStatus) {
           return prev;
         }
       }
       const newLog = {
         id: Date.now() + Math.random(),
         slotId: slotId,
-        label: isOcc ? 'Occupied' : 'Empty',
-        isOcc,
-        dist: (dist !== undefined && dist !== null && dist !== '' && dist !== '—') ? String(dist) : '—',
+        label: displayLabel,
+        status: currentStatus,
+        isOcc: currentStatus === 1,
+        isMaint: currentStatus === 2,
+        dist: displayDist,
         time: timeString
       };
       return [newLog, ...prev].slice(0, 30);
@@ -304,14 +320,21 @@ export default function ClientDetail() {
       if (res.ok) {
         const data = await res.json();
         if (data && Array.isArray(data) && data.length > 0) {
-          setLogs(data.map(item => ({
-            id: item.id || Date.now() + Math.random(),
-            slotId: item.slot_number,
-            label: item.label || (item.status === 1 ? 'Occupied' : 'Empty'),
-            isOcc: item.is_occupied !== undefined ? item.is_occupied : (item.status === 1),
-            dist: (item.distance !== undefined && item.distance !== null && item.distance !== '' && item.distance !== '—') ? String(item.distance) : '—',
-            time: item.time || new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-          })));
+          setLogs(data.map(item => {
+            const isMaint = item.is_maintenance || Number(item.status) === 2 || String(item.label || '').toLowerCase() === 'maintenance';
+            const isOcc = !isMaint && (item.is_occupied || Number(item.status) === 1 || String(item.label || '').toLowerCase() === 'occupied');
+            const displayLabel = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+            return {
+              id: item.id || Date.now() + Math.random(),
+              slotId: item.slot_number,
+              label: displayLabel,
+              status: isMaint ? 2 : (isOcc ? 1 : 0),
+              isOcc,
+              isMaint,
+              dist: isMaint ? '—' : ((item.distance !== undefined && item.distance !== null && item.distance !== '' && item.distance !== '—') ? String(item.distance) : '—'),
+              time: item.time || new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            };
+          }));
         }
       }
     } catch (err) {
@@ -397,15 +420,19 @@ export default function ClientDetail() {
         .channel(`telemetry_broadcast:${clientId}`)
         .on('broadcast', { event: 'telemetry' }, ({ payload }) => {
           if (payload) {
-            const isOcc = payload.status === 1;
-            // Always update slot card visual display
+            const isMaint = Number(payload.status) === 2 || String(payload.label || '').toLowerCase() === 'maintenance';
+            const isOcc = !isMaint && Number(payload.status) === 1;
+            // Always update slot card visual display unless current slot is in Maintenance and broadcast is raw telemetry
             setSlots(prev => prev.map(s => {
               if (s.slot_number.toLowerCase() === String(payload.slot_number).toLowerCase()) {
+                if (Number(s.status) === 2 && !isMaint) {
+                  return s; // Preserve Maintenance
+                }
                 return {
                   ...s,
-                  status: payload.status,
-                  label: payload.label || (isOcc ? 'Occupied' : 'Empty'),
-                  distance: payload.distance,
+                  status: isMaint ? 2 : (isOcc ? 1 : 0),
+                  label: isMaint ? 'Maintenance' : (payload.label || (isOcc ? 'Occupied' : 'Empty')),
+                  distance: isMaint ? '—' : payload.distance,
                   last_seen: payload.timestamp
                 };
               }
@@ -414,7 +441,10 @@ export default function ClientDetail() {
 
             // Only record activity log if this was an actual status transition
             if (payload.is_transition !== false) {
-              recordActivityLog(payload.slot_number, payload.label || (isOcc ? 'Occupied' : 'Empty'), isOcc, payload.distance, payload.timestamp);
+              const currentSlot = slots.find(s => s.slot_number.toLowerCase() === String(payload.slot_number).toLowerCase());
+              if (!currentSlot || Number(currentSlot.status) !== 2 || isMaint) {
+                recordActivityLog(payload.slot_number, payload.label, isOcc, payload.distance, payload.timestamp, payload.status);
+              }
             }
           }
         })
@@ -502,13 +532,19 @@ export default function ClientDetail() {
             // Always update slot state in memory for live distance and heartbeat freshness
             setSlots(prev => prev.map(s => {
               if (s.slot_number.toLowerCase() === resolvedSlot.toLowerCase()) {
+                if (Number(s.status) === 2 || String(s.label || '').toLowerCase() === 'maintenance') {
+                  return s; // Preserve Maintenance state against telemetry overwrites
+                }
                 return { ...s, status: isOcc ? 1 : 0, label, distance: dist, last_seen: new Date().toISOString() };
               }
               return s;
             }));
 
             // Record activity log ONLY on genuine status transition
-            recordActivityLog(resolvedSlot, label, isOcc, dist);
+            const currentSlotObj = slots.find(s => s.slot_number.toLowerCase() === resolvedSlot.toLowerCase());
+            if (!currentSlotObj || (Number(currentSlotObj.status) !== 2 && String(currentSlotObj.label || '').toLowerCase() !== 'maintenance')) {
+              recordActivityLog(resolvedSlot, label, isOcc, dist, undefined, isOcc ? 1 : 0);
+            }
           }
         } catch (err) {
           console.warn('[Admin Detail MQTT] Error processing message:', err);
@@ -660,15 +696,21 @@ export default function ClientDetail() {
       return;
     }
 
+    const statusNum = Number(slotFormStatus);
+    const isMaint = statusNum === 2;
+    const isOcc = !isMaint && statusNum === 1;
+    const finalLabel = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+    const finalDist = isMaint ? '—' : (slotFormDistance || '—');
+
     try {
       const headers = await getAuthHeader();
       const payload = {
         client_id: clientId,
         slot_number: cleanSlotNumber,
         device_id: slotFormDevice ? slotFormDevice.trim() : null,
-        status: Number(slotFormStatus),
-        distance: slotFormDistance || '—',
-        label: Number(slotFormStatus) === 1 ? 'Occupied' : 'Empty'
+        status: statusNum,
+        distance: finalDist,
+        label: finalLabel
       };
 
       const res = await fetch(`${API_URL}/clients/${clientId}/slots`, {
@@ -712,15 +754,21 @@ export default function ClientDetail() {
 
     const cleanSlotNumber = slotFormNumber.trim().toUpperCase();
 
+    const statusNum = Number(slotFormStatus);
+    const isMaint = statusNum === 2;
+    const isOcc = !isMaint && statusNum === 1;
+    const finalLabel = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+    const finalDist = isMaint ? '—' : (slotFormDistance || '—');
+
     try {
       const headers = await getAuthHeader();
       const slotIdentifier = editingSlot.id || editingSlot.slot_number;
       const payload = {
         slot_number: cleanSlotNumber,
         device_id: slotFormDevice ? slotFormDevice.trim() : null,
-        status: Number(slotFormStatus),
-        distance: slotFormDistance || '—',
-        label: Number(slotFormStatus) === 1 ? 'Occupied' : 'Empty'
+        status: statusNum,
+        distance: finalDist,
+        label: finalLabel
       };
 
       const res = await fetch(`${API_URL}/clients/${clientId}/slots/${slotIdentifier}`, {
@@ -769,16 +817,33 @@ export default function ClientDetail() {
   };
 
   const handleToggleSlotStatus = async (slot) => {
-    const newStatus = slot.status === 1 ? 0 : 1;
-    const newLabel = newStatus === 1 ? 'Occupied' : 'Empty';
+    // Cycle status: Empty (0) -> Occupied (1) -> Maintenance (2) -> Empty (0)
+    const curStatus = Number(slot.status);
+    let newStatus = 0;
+    let newLabel = 'Empty';
+    if (curStatus === 0) {
+      newStatus = 1;
+      newLabel = 'Occupied';
+    } else if (curStatus === 1) {
+      newStatus = 2;
+      newLabel = 'Maintenance';
+    } else {
+      newStatus = 0;
+      newLabel = 'Empty';
+    }
+
+    const newDist = newStatus === 2 ? '—' : (slot.distance || '—');
 
     // Optimistic UI update
     setSlots(prev => prev.map(s => s.id === slot.id || s.slot_number === slot.slot_number ? {
       ...s,
       status: newStatus,
       label: newLabel,
+      distance: newDist,
       last_seen: new Date().toISOString()
     } : s));
+
+    recordActivityLog(slot.slot_number, newLabel, newStatus === 1, newDist, new Date().toISOString(), newStatus);
 
     try {
       const headers = await getAuthHeader();
@@ -788,7 +853,8 @@ export default function ClientDetail() {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           status: newStatus,
-          label: newLabel
+          label: newLabel,
+          distance: newDist
         })
       });
     } catch (err) {
@@ -1019,8 +1085,9 @@ export default function ClientDetail() {
   // ==========================================
 
   const totalSlotsCount = slots.length;
-  const occupiedSlotsCount = slots.filter(s => Number(s.status) === 1).length;
-  const emptySlotsCount = totalSlotsCount - occupiedSlotsCount;
+  const maintenanceSlotsCount = slots.filter(s => Number(s.status) === 2 || s.label?.toLowerCase() === 'maintenance').length;
+  const occupiedSlotsCount = slots.filter(s => Number(s.status) === 1 && s.label?.toLowerCase() !== 'maintenance').length;
+  const emptySlotsCount = slots.filter(s => (Number(s.status) === 0 || !s.status) && s.label?.toLowerCase() !== 'maintenance').length;
 
   const totalDevicesCount = devices.length;
   const activeDevicesCount = devices.filter(d => d.status === 'Active').length;
@@ -1030,10 +1097,14 @@ export default function ClientDetail() {
     return slots.filter(s => {
       const matchSearch = (s.slot_number || '').toLowerCase().includes(slotSearch.toLowerCase()) ||
                           (s.device_id || '').toLowerCase().includes(slotSearch.toLowerCase());
-      if (slotStatusFilter === 'All') return matchSearch;
-      if (slotStatusFilter === 'Empty') return matchSearch && Number(s.status) === 0;
-      if (slotStatusFilter === 'Occupied') return matchSearch && Number(s.status) === 1;
-      return matchSearch;
+      if (!matchSearch) return false;
+      const isMaint = Number(s.status) === 2 || s.label?.toLowerCase() === 'maintenance';
+      const isOcc = !isMaint && Number(s.status) === 1;
+      if (slotStatusFilter === 'All') return true;
+      if (slotStatusFilter === 'Empty') return !isMaint && !isOcc;
+      if (slotStatusFilter === 'Occupied') return isOcc;
+      if (slotStatusFilter === 'Maintenance') return isMaint;
+      return true;
     }).sort((a, b) => {
       const aName = String(a.slot_number || a.name || '');
       const bName = String(b.slot_number || b.name || '');
@@ -1179,6 +1250,10 @@ export default function ClientDetail() {
               <div className="summary-label">Occupied Slots</div>
               <div className="summary-value val-occupied">{occupiedSlotsCount}</div>
             </div>
+            <div className="summary-card" onClick={() => setActiveTab('slots')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Under Maintenance</div>
+              <div className="summary-value val-maint">{maintenanceSlotsCount}</div>
+            </div>
             <div className="summary-card" onClick={() => setActiveTab('devices')} style={{ cursor: 'pointer' }}>
               <div className="summary-label">Assigned Devices</div>
               <div className="summary-value" style={{ color: '#a855f7' }}>{totalDevicesCount}</div>
@@ -1279,14 +1354,24 @@ export default function ClientDetail() {
                 {logs.length === 0 ? (
                   <div className="empty-message" style={{ padding: '1.5rem' }}>Waiting for live device telemetry events...</div>
                 ) : (
-                  logs.map((log) => (
-                    <li key={log.id} className="log-item">
-                      <span className="l-slot">{log.slotId}</span>
-                      <span className={`l-event ${log.isOcc ? 'occ' : 'emp'}`}>{log.label}</span>
-                      <span className="l-dist">{log.dist !== '—' ? `${log.dist} mm` : '—'}</span>
-                      <span className="l-time">{log.time}</span>
-                    </li>
-                  ))
+                  logs.map((log) => {
+                    const isMaint = log.isMaint || log.status === 2 || String(log.label || '').toLowerCase() === 'maintenance';
+                    const isOcc = !isMaint && (log.isOcc || log.status === 1 || String(log.label || '').toLowerCase() === 'occupied');
+                    const eventClass = isMaint ? 'maint' : (isOcc ? 'occ' : 'emp');
+                    const displayLabel = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+
+                    return (
+                      <li key={log.id} className="log-item">
+                        <span className="l-slot">{log.slotId}</span>
+                        <span className={`l-event ${eventClass}`}>
+                          {isMaint ? <Wrench size={11} style={{ marginRight: '3px' }} /> : null}
+                          {displayLabel}
+                        </span>
+                        <span className="l-dist">{isMaint ? '—' : (log.dist !== '—' ? `${log.dist} mm` : '—')}</span>
+                        <span className="l-time">{log.time}</span>
+                      </li>
+                    );
+                  })
                 )}
               </ul>
             </div>
@@ -1306,8 +1391,9 @@ export default function ClientDetail() {
               </h2>
               <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: '0.2rem 0 0' }}>
                 Total: <strong>{totalSlotsCount}</strong> slots &nbsp;|&nbsp; 
-                Available: <span style={{ color: '#16a34a', fontWeight: 600 }}>{emptySlotsCount}</span> &nbsp;|&nbsp; 
-                Occupied: <span style={{ color: '#dc2626', fontWeight: 600 }}>{occupiedSlotsCount}</span>
+                Available: <span style={{ color: 'var(--empty-text, #16a34a)', fontWeight: 600 }}>{emptySlotsCount}</span> &nbsp;|&nbsp; 
+                Occupied: <span style={{ color: 'var(--occupied-text, #dc2626)', fontWeight: 600 }}>{occupiedSlotsCount}</span> &nbsp;|&nbsp;
+                Maintenance: <span style={{ color: 'var(--maint-text, #d97706)', fontWeight: 600 }}>{maintenanceSlotsCount}</span>
               </p>
             </div>
 
@@ -1341,6 +1427,7 @@ export default function ClientDetail() {
                 <option value="All">All Statuses</option>
                 <option value="Empty">Empty Only</option>
                 <option value="Occupied">Occupied Only</option>
+                <option value="Maintenance">Maintenance Only</option>
               </select>
             </div>
 
@@ -1399,22 +1486,25 @@ export default function ClientDetail() {
                 </div>
               ) : (
                 filteredSlots.map(s => {
-                  const isOcc = Number(s.status) === 1;
-                  const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—';
+                  const isMaint = Number(s.status) === 2 || s.label?.toLowerCase() === 'maintenance';
+                  const isOcc = !isMaint && Number(s.status) === 1;
+                  const dist = isMaint ? '—' : ((s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—');
                   const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+                  const badgeClass = isMaint ? 'maintenance' : (isOcc ? 'occupied' : 'empty');
+                  const cardClass = isMaint ? 'slot-card maintenance' : 'slot-card';
 
                   return (
-                    <div key={s.id || s.slot_number} className="slot-card">
+                    <div key={s.id || s.slot_number} className={cardClass}>
                       <div className="slot-card-header">
                         <span className="slot-card-number">{s.slot_number}</span>
                         <button
                           onClick={() => handleToggleSlotStatus(s)}
-                          className={`badge ${isOcc ? 'occupied' : 'empty'}`}
+                          className={`badge ${badgeClass}`}
                           style={{ cursor: 'pointer', border: 'none' }}
-                          title="Click to manually toggle status"
+                          title="Click to toggle status: Empty -> Occupied -> Maintenance"
                         >
-                          {isOcc ? <AlertCircle size={12} /> : <CheckCircle2 size={12} />}
-                          {s.label || (isOcc ? 'Occupied' : 'Empty')}
+                          {isMaint ? <Wrench size={12} /> : (isOcc ? <AlertCircle size={12} /> : <CheckCircle2 size={12} />)}
+                          {isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty')}
                         </button>
                       </div>
 
@@ -1486,24 +1576,26 @@ export default function ClientDetail() {
                   </tr>
                 ) : (
                   filteredSlots.map(s => {
-                    const isOcc = Number(s.status) === 1;
-                    const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—';
+                    const isMaint = Number(s.status) === 2 || s.label?.toLowerCase() === 'maintenance';
+                    const isOcc = !isMaint && Number(s.status) === 1;
+                    const dist = isMaint ? '—' : ((s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—');
                     const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+                    const badgeClass = isMaint ? 'maintenance' : (isOcc ? 'occupied' : 'empty');
 
                     return (
-                      <tr key={s.id || s.slot_number}>
+                      <tr key={s.id || s.slot_number} style={isMaint ? { background: 'rgba(245, 158, 11, 0.03)' } : {}}>
                         <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.95rem' }}>
                           {s.slot_number}
                         </td>
                         <td>
                           <button
                             onClick={() => handleToggleSlotStatus(s)}
-                            className={`badge ${isOcc ? 'occupied' : 'empty'}`}
+                            className={`badge ${badgeClass}`}
                             style={{ cursor: 'pointer', border: 'none', textAlign: 'left', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
-                            title="Click to manually toggle status"
+                            title="Click to toggle status: Empty -> Occupied -> Maintenance"
                           >
-                            {isOcc ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
-                            {s.label || (isOcc ? 'Occupied' : 'Empty')}
+                            {isMaint ? <Wrench size={13} /> : (isOcc ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />)}
+                            {isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty')}
                           </button>
                         </td>
                         <td>
@@ -1845,6 +1937,7 @@ export default function ClientDetail() {
                 >
                   <option value={0}>Empty (0)</option>
                   <option value={1}>Occupied (1)</option>
+                  <option value={2}>Maintenance (2)</option>
                 </select>
               </div>
 
@@ -1935,6 +2028,7 @@ export default function ClientDetail() {
                 >
                   <option value={0}>Empty (0)</option>
                   <option value={1}>Occupied (1)</option>
+                  <option value={2}>Maintenance (2)</option>
                 </select>
               </div>
 

@@ -12,7 +12,8 @@ import {
   AlertTriangle, 
   CheckCircle2,
   AlertCircle,
-  ArrowRight
+  ArrowRight,
+  Wrench
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import carParkedImg from './assets/car_parked.png';
@@ -171,15 +172,16 @@ function ClientDashboardView({ overrideKey }) {
     const sorted = [...(slotsList || [])].sort(naturalSlotCompare);
     const map = {};
     sorted.forEach(s => {
-      const isOcc = s.status === 1;
-      const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
-      const label = s.label || (isOcc ? 'Occupied' : 'Empty');
+      const isMaint = s.status === 2 || String(s.label || '').toLowerCase() === 'maintenance';
+      const isOcc = !isMaint && (s.status === 1 || String(s.label || '').toLowerCase() === 'occupied');
+      const dist = isMaint ? 'Unavailable' : ((s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '' && s.distance !== 'Unavailable') ? String(s.distance) : '—');
+      const label = isMaint ? 'Maintenance' : (s.label || (isOcc ? 'Occupied' : 'Empty'));
       const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Live';
       map[s.slot_number] = {
         id: s.id,
         slot_number: s.slot_number,
         device_id: s.device_id || null,
-        status: isOcc ? 1 : 0,
+        status: isMaint ? 2 : (isOcc ? 1 : 0),
         distance: dist,
         label: label,
         lastSeen: timeStr
@@ -322,9 +324,10 @@ function ClientDashboardView({ overrideKey }) {
             setSlots(prev => {
               const updated = { ...prev };
               freshSlots.forEach(s => {
-                const isOcc = s.status === 1;
-                const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
-                const label = s.label || (isOcc ? 'Occupied' : 'Empty');
+                const isMaint = s.status === 2 || String(s.label || '').toLowerCase() === 'maintenance';
+                const isOcc = !isMaint && (s.status === 1 || String(s.label || '').toLowerCase() === 'occupied');
+                const dist = isMaint ? 'Unavailable' : ((s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '' && s.distance !== 'Unavailable') ? String(s.distance) : '—');
+                const label = isMaint ? 'Maintenance' : (s.label || (isOcc ? 'Occupied' : 'Empty'));
                 const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : (updated[s.slot_number]?.lastSeen || 'Live');
 
                 updated[s.slot_number] = {
@@ -332,7 +335,7 @@ function ClientDashboardView({ overrideKey }) {
                   id: s.id,
                   slot_number: s.slot_number,
                   device_id: s.device_id || updated[s.slot_number]?.device_id || null,
-                  status: isOcc ? 1 : 0,
+                  status: isMaint ? 2 : (isOcc ? 1 : 0),
                   distance: dist,
                   label: label,
                   lastSeen: timeStr
@@ -436,16 +439,28 @@ function ClientDashboardView({ overrideKey }) {
         }
 
         if (targetSlot) {
-          setSlots(prev => ({
-            ...prev,
-            [targetSlot]: {
-              ...(prev[targetSlot] || { slot_number: targetSlot }),
-              status: isOcc ? 1 : 0,
-              distance: dist,
-              label: label,
-              lastSeen: nowTime()
+          const currentSlotData = slotsRef.current[targetSlot];
+          if (currentSlotData && (currentSlotData.status === 2 || String(currentSlotData.label || '').toLowerCase() === 'maintenance')) {
+            // Maintenance status set by Admin MUST NOT be overwritten by incoming telemetry!
+            return;
+          }
+
+          setSlots(prev => {
+            const existing = prev[targetSlot];
+            if (existing && (existing.status === 2 || String(existing.label || '').toLowerCase() === 'maintenance')) {
+              return prev;
             }
-          }));
+            return {
+              ...prev,
+              [targetSlot]: {
+                ...(existing || { slot_number: targetSlot }),
+                status: isOcc ? 1 : 0,
+                distance: dist,
+                label: label,
+                lastSeen: nowTime()
+              }
+            };
+          });
         }
       });
 
@@ -476,9 +491,10 @@ function ClientDashboardView({ overrideKey }) {
               return copy;
             });
           } else if (updatedSlot && updatedSlot.slot_number) {
-            const isOcc = updatedSlot.status === 1;
-            const dist = (updatedSlot.distance !== undefined && updatedSlot.distance !== null && updatedSlot.distance !== '—' && updatedSlot.distance !== '') ? String(updatedSlot.distance) : '—';
-            const label = updatedSlot.label || (isOcc ? 'Occupied' : 'Empty');
+            const isMaint = updatedSlot.status === 2 || String(updatedSlot.label || '').toLowerCase() === 'maintenance';
+            const isOcc = !isMaint && (updatedSlot.status === 1 || String(updatedSlot.label || '').toLowerCase() === 'occupied');
+            const dist = isMaint ? 'Unavailable' : ((updatedSlot.distance !== undefined && updatedSlot.distance !== null && updatedSlot.distance !== '—' && updatedSlot.distance !== '' && updatedSlot.distance !== 'Unavailable') ? String(updatedSlot.distance) : '—');
+            const label = isMaint ? 'Maintenance' : (updatedSlot.label || (isOcc ? 'Occupied' : 'Empty'));
             const timeStr = updatedSlot.last_seen ? new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now';
 
             setSlots(prev => ({
@@ -487,7 +503,7 @@ function ClientDashboardView({ overrideKey }) {
                 id: updatedSlot.id,
                 slot_number: updatedSlot.slot_number,
                 device_id: updatedSlot.device_id || prev[updatedSlot.slot_number]?.device_id || null,
-                status: isOcc ? 1 : 0,
+                status: isMaint ? 2 : (isOcc ? 1 : 0),
                 distance: dist,
                 label: label,
                 lastSeen: timeStr
@@ -563,8 +579,9 @@ function ClientDashboardView({ overrideKey }) {
 
   // Total and status counts
   const totalSlots = Object.keys(slots).length;
-  const occupiedSlots = Object.values(slots).filter(s => s.status === 1).length;
-  const emptySlots = totalSlots - occupiedSlots;
+  const maintenanceSlots = Object.values(slots).filter(s => s.status === 2 || String(s.label || '').toLowerCase() === 'maintenance').length;
+  const occupiedSlots = Object.values(slots).filter(s => (s.status === 1 || String(s.label || '').toLowerCase() === 'occupied') && s.status !== 2 && String(s.label || '').toLowerCase() !== 'maintenance').length;
+  const emptySlots = Object.values(slots).filter(s => (s.status === 0 || String(s.label || '').toLowerCase() === 'empty') && s.status !== 2 && String(s.label || '').toLowerCase() !== 'maintenance').length;
 
   // ==========================================
   // VIEW RENDER CONDITIONS
@@ -792,6 +809,10 @@ function ClientDashboardView({ overrideKey }) {
           <div className="summary-label">Occupied</div>
           <div className="summary-value val-occupied">{occupiedSlots}</div>
         </div>
+        <div className="summary-card">
+          <div className="summary-label">Maintenance</div>
+          <div className="summary-value val-maint">{maintenanceSlots}</div>
+        </div>
       </div>
 
       {/* Live Slot Grid Display */}
@@ -814,20 +835,29 @@ function ClientDashboardView({ overrideKey }) {
         <div className="slot-grid">
           {sortedSlots.map((s) => {
             const slotNum = s.slot_number || s.name || s.id;
+            const isMaint = s.status === 2 || String(s.label || '').toLowerCase() === 'maintenance';
+            const isOcc = !isMaint && (s.status === 1 || String(s.label || '').toLowerCase() === 'occupied');
             return (
-              <div key={s.id || slotNum} className={`slot-card ${s.status === 1 ? 'occupied' : 'empty'}`}>
+              <div key={s.id || slotNum} className={`slot-card ${isMaint ? 'maintenance' : (isOcc ? 'occupied' : 'empty')}`}>
                 <div className="slot-head">
                   <span className="slot-name">{String(slotNum).toUpperCase()}</span>
-                  <span className="slot-badge">{s.label}</span>
+                  <span className="slot-badge">{isMaint ? 'Maintenance' : s.label}</span>
                 </div>
                 <div className="slot-body">
-                  {s.status === 1 ? (
+                  {isMaint ? (
+                    <Wrench size={58} className="slot-icon" strokeWidth={1.5} style={{ color: 'var(--maint-text)', opacity: 0.9 }} />
+                  ) : isOcc ? (
                     <img src={carParkedImg} className="slot-icon" alt="Occupied" style={{ height: '72px', width: 'auto', objectFit: 'contain' }} />
                   ) : (
                     <CarFront size={64} className="slot-icon" strokeWidth={1.5} />
                   )}
-                  <div className="slot-label">{s.label}</div>
-                  <div className="slot-dist">{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</div>
+                  <div className="slot-label">{isMaint ? 'Maintenance' : s.label}</div>
+                  {s.device_id && (
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 500, marginTop: '2px' }}>
+                      Device: {s.device_id}
+                    </div>
+                  )}
+                  <div className="slot-dist">{isMaint ? 'Unavailable' : (s.distance && s.distance !== '—' && s.distance !== 'Unavailable' ? `${s.distance} mm` : '—')}</div>
                   <div className="slot-time">updated {s.lastSeen}</div>
                 </div>
               </div>

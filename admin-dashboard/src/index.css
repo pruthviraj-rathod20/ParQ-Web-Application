@@ -21,6 +21,10 @@ html.light,
   --empty-border: #bbf7d0;
   --empty-text: #16a34a;
   
+  --maint-bg: #fffbeb;             /* Light amber/orange */
+  --maint-border: #fcd34d;
+  --maint-text: #b45309;
+  
   --neutral-bg: #f1f5f9;
   --neutral-border: #e2e8f0;
   --neutral-text: #64748b;
@@ -71,6 +75,10 @@ html.dark,
   --empty-bg: rgba(22, 163, 74, 0.15);
   --empty-border: rgba(22, 163, 74, 0.3);
   --empty-text: #4ade80;
+
+  --maint-bg: rgba(245, 158, 11, 0.15);
+  --maint-border: rgba(245, 158, 11, 0.3);
+  --maint-text: #fbbf24;
 
   --neutral-bg: rgba(148, 163, 184, 0.1);
   --neutral-border: rgba(148, 163, 184, 0.2);
@@ -256,6 +264,7 @@ body {
 .val-total { color: var(--text-primary); }
 .val-empty { color: var(--empty-text); }
 .val-occupied { color: var(--occupied-text); }
+.val-maint { color: var(--maint-text); }
 
 /* Table */
 .data-table {
@@ -317,6 +326,8 @@ body {
 .badge.occupied { background: var(--occupied-bg); border-color: var(--occupied-border); color: var(--occupied-text); }
 .badge.empty { background: var(--empty-bg); border-color: var(--empty-border); color: var(--empty-text); }
 .badge.waiting { background: var(--neutral-bg); border-color: var(--neutral-border); color: var(--neutral-text); }
+.badge.maintenance,
+.badge.maint { background: var(--maint-bg); border-color: var(--maint-border); color: var(--maint-text); }
 
 /* Forms & Inputs */
 .form-row {
@@ -607,6 +618,12 @@ body {
   border: 1px solid var(--empty-border);
 }
 
+.l-event.maint {
+  color: var(--maint-text);
+  background: var(--maint-bg);
+  border: 1px solid var(--maint-border);
+}
+
 .l-dist, .l-time {
   color: var(--text-secondary);
   text-align: right;
@@ -638,6 +655,15 @@ body {
   transform: translateY(-2px);
   box-shadow: 0 6px 12px -2px rgba(0, 0, 0, 0.08);
   border-color: var(--primary-accent);
+}
+
+.slot-card.maintenance {
+  border-color: var(--maint-border);
+  background: var(--surface-color);
+}
+
+.slot-card.maintenance:hover {
+  border-color: var(--maint-text);
 }
 
 .slot-card-header {

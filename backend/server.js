@@ -71,7 +71,9 @@ async function syncInitialSlotStates() {
         data.forEach(s => {
           if (s.client_id && s.slot_number) {
             const key = `${s.client_id}:${String(s.slot_number).toUpperCase()}`;
-            slotStateMap.set(key, Number(s.status) === 1 ? 1 : 0);
+            const sNum = Number(s.status);
+            const isMaint = sNum === 2 || String(s.label || '').toLowerCase() === 'maintenance';
+            slotStateMap.set(key, isMaint ? 2 : (sNum === 1 ? 1 : 0));
           }
         });
         console.log(`📡 [State Tracker] Initialized slot states for ${slotStateMap.size} slots.`);
@@ -1388,14 +1390,20 @@ app.post('/api/clients/:clientId/slots', requireAdmin, async (req, res) => {
           .eq('id', assignedDev);
       }
 
-      const isOcc = Number(status) === 1;
+      const statusNum = status !== undefined ? Number(status) : 0;
+      const isMaint = statusNum === 2 || String(label || '').toLowerCase() === 'maintenance';
+      const isOcc = !isMaint && statusNum === 1;
+      const finalStatus = isMaint ? 2 : (isOcc ? 1 : 0);
+      const finalLabel = label || (isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty'));
+      const finalDist = isMaint ? '—' : (distance || '—');
+
       const newSlot = {
         client_id: clientId,
         slot_number: cleanSlotNumber,
         device_id: assignedDev,
-        status: status !== undefined ? Number(status) : 0,
-        distance: distance || '—',
-        label: label || (isOcc ? 'Occupied' : 'Empty'),
+        status: finalStatus,
+        distance: finalDist,
+        label: finalLabel,
         last_seen: new Date().toISOString()
       };
 
@@ -1405,7 +1413,7 @@ app.post('/api/clients/:clientId/slots', requireAdmin, async (req, res) => {
         .select();
 
       if (error) throw error;
-      slotStateMap.set(`${clientId}:${cleanSlotNumber}`, isOcc ? 1 : 0);
+      slotStateMap.set(`${clientId}:${cleanSlotNumber}`, finalStatus);
       return res.status(201).json(data[0]);
     } else {
       if (!mockSlots[clientId]) mockSlots[clientId] = {};
@@ -1426,12 +1434,18 @@ app.post('/api/clients/:clientId/slots', requireAdmin, async (req, res) => {
         if (dIdx !== -1) mockDevices[dIdx].client_id = clientId;
       }
 
-      const isOcc = Number(status) === 1;
+      const statusNum = status !== undefined ? Number(status) : 0;
+      const isMaint = statusNum === 2 || String(label || '').toLowerCase() === 'maintenance';
+      const isOcc = !isMaint && statusNum === 1;
+      const finalStatus = isMaint ? 2 : (isOcc ? 1 : 0);
+      const finalLabel = label || (isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty'));
+      const finalDist = isMaint ? '—' : (distance || '—');
+
       mockSlots[clientId][cleanSlotNumber] = {
         device_id: assignedDev,
-        status: status !== undefined ? Number(status) : 0,
-        distance: distance || '—',
-        label: label || (isOcc ? 'Occupied' : 'Empty'),
+        status: finalStatus,
+        distance: finalDist,
+        label: finalLabel,
         last_seen: new Date().toISOString()
       };
 
@@ -1482,19 +1496,29 @@ app.put('/api/clients/:clientId/slots/:slotId', requireAdmin, async (req, res) =
         }
       }
 
+      const prevRaw = Number(slotRecord.status);
+      const prevIsMaint = prevRaw === 2 || String(slotRecord.label || '').toLowerCase() === 'maintenance';
+      const prevResolved = prevIsMaint ? 2 : (prevRaw === 1 ? 1 : 0);
+
       const updates = {
         slot_number: cleanSlotNum,
         last_seen: new Date().toISOString()
       };
 
       if (status !== undefined) {
-        updates.status = Number(status);
+        const sNum = Number(status);
+        const isMaint = sNum === 2 || String(label || '').toLowerCase() === 'maintenance';
+        const isOcc = !isMaint && sNum === 1;
+        updates.status = isMaint ? 2 : (isOcc ? 1 : 0);
         if (label === undefined) {
-          updates.label = updates.status === 1 ? 'Occupied' : 'Empty';
+          updates.label = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+        }
+        if (isMaint) {
+          updates.distance = '—';
         }
       }
       if (label !== undefined) updates.label = label;
-      if (distance !== undefined) updates.distance = String(distance);
+      if (distance !== undefined && updates.status !== 2) updates.distance = String(distance);
 
       if (device_id !== undefined) {
         const targetDev = (device_id && device_id.trim() !== '' && device_id !== 'none') ? device_id.trim() : null;
@@ -1521,9 +1545,62 @@ app.put('/api/clients/:clientId/slots/:slotId', requireAdmin, async (req, res) =
         .select();
 
       if (error) throw error;
-      if (updates.status !== undefined) {
-        slotStateMap.set(`${clientId}:${cleanSlotNum}`, Number(updates.status) === 1 ? 1 : 0);
+
+      const newResolvedStatus = updates.status !== undefined ? Number(updates.status) : prevResolved;
+      slotStateMap.set(`${clientId}:${cleanSlotNum}`, newResolvedStatus);
+
+      // Record Activity Log if status transition occurred (Requirement #7: Empty <-> Occupied <-> Maintenance)
+      if (prevResolved !== newResolvedStatus) {
+        const getLabel = (st) => st === 2 ? 'Maintenance' : (st === 1 ? 'Occupied' : 'Empty');
+        const prevLabelStr = getLabel(prevResolved);
+        const nextLabelStr = updates.label || getLabel(newResolvedStatus);
+        const timestamp = new Date().toISOString();
+
+        const transitionLog = {
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          client_id: clientId,
+          slot_number: cleanSlotNum,
+          status: newResolvedStatus,
+          label: nextLabelStr,
+          previous_status: prevLabelStr,
+          is_occupied: newResolvedStatus === 1,
+          is_maintenance: newResolvedStatus === 2,
+          distance: newResolvedStatus === 2 ? '—' : (updates.distance || slotRecord.distance || '—'),
+          timestamp: timestamp,
+          time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        };
+
+        if (!clientActivityLogs.has(clientId)) {
+          clientActivityLogs.set(clientId, []);
+        }
+        const clientLogs = clientActivityLogs.get(clientId);
+        clientLogs.unshift(transitionLog);
+        if (clientLogs.length > 50) clientLogs.pop();
+
+        console.log(`🎯 [ADMIN STATUS CHANGE] Slot ${cleanSlotNum} (${clientId}): ${prevLabelStr} -> ${nextLabelStr}`);
+
+        // Realtime Broadcast Event to Admin & Client Dashboards
+        try {
+          const telemetryEvent = {
+            client_id: clientId,
+            slot_number: cleanSlotNum,
+            device_id: updates.device_id !== undefined ? updates.device_id : slotRecord.device_id,
+            status: newResolvedStatus,
+            label: nextLabelStr,
+            distance: newResolvedStatus === 2 ? '—' : (updates.distance || slotRecord.distance || '—'),
+            timestamp,
+            is_transition: true,
+            previous_status: prevLabelStr
+          };
+          const bChannel1 = supabase.channel(`telemetry:${clientId}`);
+          bChannel1.send({ type: 'broadcast', event: 'telemetry', payload: telemetryEvent }).catch(() => {});
+          const bChannel2 = supabase.channel(`telemetry_broadcast:${clientId}`);
+          bChannel2.send({ type: 'broadcast', event: 'telemetry', payload: telemetryEvent }).catch(() => {});
+        } catch (bErr) {
+          console.warn('[Broadcast exception]:', bErr.message);
+        }
       }
+
       return res.json(data[0]);
     } else {
       const clientSlots = mockSlots[clientId] || {};
@@ -1553,15 +1630,55 @@ app.put('/api/clients/:clientId/slots/:slotId', requireAdmin, async (req, res) =
         if (dIdx !== -1) mockDevices[dIdx].client_id = clientId;
       }
 
-      const newStatus = status !== undefined ? Number(status) : current.status;
+      const prevRaw = Number(current.status);
+      const prevIsMaint = prevRaw === 2 || String(current.label || '').toLowerCase() === 'maintenance';
+      const prevResolved = prevIsMaint ? 2 : (prevRaw === 1 ? 1 : 0);
+
+      let newStatus = prevResolved;
+      let newLabel = current.label || (prevResolved === 1 ? 'Occupied' : 'Empty');
+
+      if (status !== undefined) {
+        const sNum = Number(status);
+        const isMaint = sNum === 2 || String(label || '').toLowerCase() === 'maintenance';
+        const isOcc = !isMaint && sNum === 1;
+        newStatus = isMaint ? 2 : (isOcc ? 1 : 0);
+        newLabel = isMaint ? 'Maintenance' : (isOcc ? 'Occupied' : 'Empty');
+      }
+      if (label !== undefined) newLabel = label;
+
       clientSlots[newKey] = {
         ...current,
         device_id: targetDev,
         status: newStatus,
-        label: label !== undefined ? label : (newStatus === 1 ? 'Occupied' : 'Empty'),
-        distance: distance !== undefined ? String(distance) : current.distance,
+        label: newLabel,
+        distance: newStatus === 2 ? '—' : (distance !== undefined ? String(distance) : current.distance),
         last_seen: new Date().toISOString()
       };
+
+      slotStateMap.set(`${clientId}:${newKey}`, newStatus);
+
+      if (prevResolved !== newStatus) {
+        const getLabel = (st) => st === 2 ? 'Maintenance' : (st === 1 ? 'Occupied' : 'Empty');
+        const prevLabelStr = getLabel(prevResolved);
+        const timestamp = new Date().toISOString();
+        const transitionLog = {
+          id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          client_id: clientId,
+          slot_number: newKey,
+          status: newStatus,
+          label: newLabel,
+          previous_status: prevLabelStr,
+          is_occupied: newStatus === 1,
+          is_maintenance: newStatus === 2,
+          distance: newStatus === 2 ? '—' : (clientSlots[newKey].distance || '—'),
+          timestamp: timestamp,
+          time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        };
+        if (!clientActivityLogs.has(clientId)) {
+          clientActivityLogs.set(clientId, []);
+        }
+        clientActivityLogs.get(clientId).unshift(transitionLog);
+      }
 
       return res.json({ id: newKey, client_id: clientId, slot_number: newKey, ...clientSlots[newKey] });
     }
@@ -1608,6 +1725,17 @@ app.delete('/api/clients/:clientId/slots/:slotId', requireAdmin, async (req, res
     console.error(`Error deleting slot for client ${clientId}:`, error);
     res.status(500).json({ error: error.message });
   }
+});
+
+// GET /api/clients/:clientId/activity-logs
+app.get('/api/clients/:clientId/activity-logs', async (req, res) => {
+  const { clientId } = req.params;
+  if (req.user && req.user.role !== 'admin' && req.user.clientId !== clientId) {
+    return res.status(403).json({ error: 'Access Denied: Tenant isolation violation', unauthorized: true });
+  }
+
+  const logs = clientActivityLogs.get(clientId) || [];
+  return res.json(logs);
 });
 
 // ==========================================
@@ -2228,16 +2356,39 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
     if (prevStatus === undefined) {
       const { data: curSlot } = await supabase
         .from('slots')
-        .select('status')
+        .select('status, label')
         .eq('client_id', clientId)
         .ilike('slot_number', trueSlotNumber)
         .maybeSingle();
 
       if (curSlot && curSlot.status !== undefined) {
-        prevStatus = Number(curSlot.status) === 1 ? 1 : 0;
+        const curStatusNum = Number(curSlot.status);
+        prevStatus = (curStatusNum === 2 || String(curSlot.label || '').toLowerCase() === 'maintenance')
+          ? 2
+          : (curStatusNum === 1 ? 1 : 0);
       } else {
         prevStatus = 0; // Default slot state is Empty (0)
       }
+    }
+
+    // CRITICAL (Requirement #6): If slot is in Maintenance, incoming MQTT telemetry MUST NOT overwrite it!
+    if (prevStatus === 2) {
+      console.log(`🔒 [TELEMETRY] Slot ${trueSlotNumber} (${clientId}) is in Maintenance. Preserving Maintenance status.`);
+
+      // Still update Device Health in Supabase so hardware heartbeat is fresh
+      if (targetDeviceId) {
+        const devUpdate = {
+          status: 'Active',
+          last_ping: timestamp
+        };
+        if (data.ip || data.ip_address) devUpdate.ip_address = String(data.ip || data.ip_address);
+        if (data.battery !== undefined || data.battery_level !== undefined) {
+          const parsedBat = Number(data.battery !== undefined ? data.battery : data.battery_level);
+          if (!isNaN(parsedBat)) devUpdate.battery_level = Math.max(0, Math.min(100, Math.round(parsedBat)));
+        }
+        await supabase.from('devices').update(devUpdate).eq('id', targetDeviceId);
+      }
+      return { success: true, maintenance: true };
     }
 
     isTransition = (prevStatus !== status);
@@ -2367,7 +2518,15 @@ async function processIncomingTelemetry({ topic = '', rawPayload, source = 'MQTT
     let prevStatus = slotStateMap.get(slotKey);
     if (prevStatus === undefined) {
       const mockSlot = mockSlots[clientId]?.[trueSlotNumber];
-      prevStatus = mockSlot ? (Number(mockSlot.status) === 1 ? 1 : 0) : 0;
+      const sNum = mockSlot ? Number(mockSlot.status) : 0;
+      prevStatus = (sNum === 2 || String(mockSlot?.label || '').toLowerCase() === 'maintenance')
+        ? 2
+        : (sNum === 1 ? 1 : 0);
+    }
+
+    if (prevStatus === 2) {
+      console.log(`🔒 [TELEMETRY MOCK] Slot ${trueSlotNumber} (${clientId}) is in Maintenance. Preserving Maintenance status.`);
+      return { success: true, maintenance: true };
     }
 
     isTransition = (prevStatus !== status);
