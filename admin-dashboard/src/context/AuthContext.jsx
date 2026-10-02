@@ -54,6 +54,19 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
+  const getToken = async () => {
+    if (isSupabaseConfigured && supabase) {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (!error && session?.access_token) {
+        if (user && user.token !== session.access_token) {
+          setUser(prev => prev ? { ...prev, token: session.access_token } : prev);
+        }
+        return session.access_token;
+      }
+    }
+    return user?.token || '';
+  };
+
   const login = async (email, password) => {
     if (isSupabaseConfigured) {
       try {
@@ -63,7 +76,9 @@ export const AuthProvider = ({ children }) => {
         const adminUser = {
           id: data.user.id,
           email: data.user.email,
-          name: data.user.user_metadata?.name || 'Admin User'
+          name: data.user.user_metadata?.name || 'Admin User',
+          token: data.session?.access_token,
+          raw: data.user
         };
         setUser(adminUser);
         return { success: true };
@@ -73,7 +88,7 @@ export const AuthProvider = ({ children }) => {
       }
     } else {
       // Mock login logic
-      const mockUser = { id: 1, email, name: 'Admin User' };
+      const mockUser = { id: 1, email, name: 'Admin User', token: 'mock-token' };
       localStorage.setItem('parq_admin_user', JSON.stringify(mockUser));
       setUser(mockUser);
       return { success: true };
@@ -97,7 +112,9 @@ export const AuthProvider = ({ children }) => {
           const adminUser = {
             id: data.user.id,
             email: data.user.email,
-            name: name
+            name: name,
+            token: data.session.access_token,
+            raw: data.user
           };
           setUser(adminUser);
           return { success: true };
@@ -113,7 +130,7 @@ export const AuthProvider = ({ children }) => {
       }
     } else {
       // Mock signup logic
-      const mockUser = { id: Date.now(), email, name };
+      const mockUser = { id: Date.now(), email, name, token: 'mock-token' };
       localStorage.setItem('parq_admin_user', JSON.stringify(mockUser));
       setUser(mockUser);
       return { success: true };
@@ -134,7 +151,8 @@ export const AuthProvider = ({ children }) => {
     login,
     signup,
     logout,
-    loading
+    loading,
+    getToken
   };
 
   return (

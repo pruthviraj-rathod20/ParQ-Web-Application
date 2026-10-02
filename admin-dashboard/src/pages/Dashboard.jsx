@@ -16,8 +16,27 @@ import {
 } from 'lucide-react';
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, getToken, logout } = useAuth();
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
+
+  // Helper to obtain a valid Bearer token header
+  const getAuthHeader = async () => {
+    let token = null;
+    if (getToken) {
+      token = await getToken();
+    }
+    if (!token && user?.token) {
+      token = user.token;
+    }
+    if (!token && isSupabaseConfigured && supabase) {
+      const { data: { session } } = await supabase.auth.getSession();
+      token = session?.access_token;
+    }
+    return token ? { 'Authorization': `Bearer ${token}` } : {};
+  };
+
+  // Error state for API communication
+  const [apiError, setApiError] = useState(null);
 
   // Initialize state from local storage only if Supabase is not configured
   const [clients, setClients] = useState(() => {
@@ -34,33 +53,83 @@ export default function Dashboard() {
 
   // Fetch from Express Backend on load and setup Realtime Subscriptions
   useEffect(() => {
+    let isMounted = true;
+
     const fetchBackendData = async () => {
       try {
-        const headers = { 'Authorization': `Bearer ${user?.token || ''}` };
-        const clientsRes = await fetch(`${API_URL}/clients`, { headers });
+        const authHeader = await getAuthHeader();
+        console.log('[Admin Dashboard] Fetching data from backend. Token present:', !!authHeader.Authorization);
+
+        const [clientsRes, devicesRes] = await Promise.all([
+          fetch(`${API_URL}/clients`, { headers: authHeader }),
+          fetch(`${API_URL}/devices`, { headers: authHeader })
+        ]);
+
+        if (!isMounted) return;
+
+        if (clientsRes.status === 401 || devicesRes.status === 401) {
+          setApiError({
+            type: 'auth',
+            message: 'Session expired or unauthorized token. Please sign in again.'
+          });
+          return;
+        }
+
+        if (clientsRes.status === 403 || devicesRes.status === 403) {
+          setApiError({
+            type: 'auth',
+            message: 'Access forbidden: Administrator privileges required.'
+          });
+          return;
+        }
+
         if (clientsRes.ok) {
           const clientsData = await clientsRes.json();
+          console.log('[Admin Dashboard] Loaded clients from backend:', clientsData.length);
           setClients(clientsData);
           if (!isSupabaseConfigured) {
             localStorage.setItem('parq_clients', JSON.stringify(clientsData));
           }
+        } else {
+          console.error('[Admin Dashboard] API error fetching clients:', clientsRes.status, clientsRes.statusText);
+          setApiError({
+            type: 'server',
+            message: `Failed to load clients data from backend (HTTP ${clientsRes.status}).`
+          });
         }
 
-        const devicesRes = await fetch(`${API_URL}/devices`, { headers });
         if (devicesRes.ok) {
           const devicesData = await devicesRes.json();
+          console.log('[Admin Dashboard] Loaded devices from backend:', devicesData.length);
           // Map database client_id to frontend clientId
           const mappedDevices = devicesData.map(d => ({
             ...d,
-            clientId: d.client_id || d.clientId
+            clientId: d.client_id || d.clientId,
+            lastPing: d.last_ping ? new Date(d.last_ping).toLocaleTimeString() : (d.lastPing || 'Never')
           }));
           setDevices(mappedDevices);
           if (!isSupabaseConfigured) {
             localStorage.setItem('parq_devices', JSON.stringify(mappedDevices));
           }
+        } else {
+          console.error('[Admin Dashboard] API error fetching devices:', devicesRes.status, devicesRes.statusText);
+          setApiError({
+            type: 'server',
+            message: `Failed to load devices data from backend (HTTP ${devicesRes.status}).`
+          });
+        }
+
+        if (clientsRes.ok && devicesRes.ok) {
+          setApiError(null);
         }
       } catch (err) {
-        console.warn('Backend API connection failed, using local fallback:', err);
+        console.error('[Admin Dashboard] API connection failed:', err);
+        if (isMounted) {
+          setApiError({
+            type: 'connection',
+            message: `Cannot connect to backend server at ${API_URL}. Is the server running?`
+          });
+        }
       }
     };
     fetchBackendData();
@@ -111,7 +180,7 @@ export default function Dashboard() {
         supabase.removeChannel(clientsChannel);
       };
     }
-  }, [user?.token]);
+  }, [user?.token, user?.id]);
 
   // Filtering states
   const [searchTerm, setSearchTerm] = useState('');
@@ -183,11 +252,12 @@ export default function Dashboard() {
     }));
 
     try {
+      const authHeader = await getAuthHeader();
       await fetch(`${API_URL}/devices/${deviceId}`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${user?.token || ''}`
+          ...authHeader
         },
         body: JSON.stringify({ status: nextStatus })
       });
@@ -203,9 +273,10 @@ export default function Dashboard() {
       setDevices(prev => prev.filter(d => d.id !== deviceId));
 
       try {
+        const authHeader = await getAuthHeader();
         await fetch(`${API_URL}/devices/${deviceId}`, {
           method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${user?.token || ''}` }
+          headers: authHeader
         });
       } catch (err) {
         console.error('Failed to delete device from backend:', err);
@@ -279,11 +350,12 @@ export default function Dashboard() {
       setDevices(prev => [...prev, newDevice]);
 
       try {
+        const authHeader = await getAuthHeader();
         await fetch(`${API_URL}/devices`, {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${user?.token || ''}`
+            ...authHeader
           },
           body: JSON.stringify(payload)
         });
@@ -308,11 +380,12 @@ export default function Dashboard() {
       }));
 
       try {
+        const authHeader = await getAuthHeader();
         await fetch(`${API_URL}/devices/${editingDevice.id}`, {
           method: 'PUT',
           headers: { 
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${user?.token || ''}`
+            ...authHeader
           },
           body: JSON.stringify(payload)
         });
@@ -341,6 +414,48 @@ export default function Dashboard() {
           <p className="page-subtitle">Unified administration dashboard for all clients and parking devices.</p>
         </div>
       </div>
+
+      {/* Visual Error Banner if backend or session failure occurs */}
+      {apiError && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          backgroundColor: apiError.type === 'auth' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+          border: `1px solid ${apiError.type === 'auth' ? '#ef4444' : '#f59e0b'}`,
+          borderRadius: '8px',
+          padding: '1rem 1.25rem',
+          marginBottom: '1.5rem',
+          color: '#f8fafc'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <AlertCircle color={apiError.type === 'auth' ? '#ef4444' : '#f59e0b'} size={22} />
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>
+                {apiError.type === 'auth' ? 'Authentication Notice' : 'Data Sync Warning'}
+              </div>
+              <div style={{ fontSize: '0.85rem', color: '#cbd5e1' }}>{apiError.message}</div>
+            </div>
+          </div>
+          {apiError.type === 'auth' ? (
+            <button 
+              onClick={() => logout && logout()} 
+              className="btn btn-primary"
+              style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', whiteSpace: 'nowrap' }}
+            >
+              Sign In Again
+            </button>
+          ) : (
+            <button 
+              onClick={() => window.location.reload()} 
+              className="btn"
+              style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', whiteSpace: 'nowrap', backgroundColor: 'rgba(255,255,255,0.1)' }}
+            >
+              Reload Page
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Dynamic KPI Cards */}
       <div className="analytics-grid">

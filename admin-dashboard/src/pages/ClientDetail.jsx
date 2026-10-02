@@ -1,644 +1,2005 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import mqtt from 'mqtt';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import { 
-  Settings, 
-  Activity, 
-  Plus, 
-  Trash2, 
-  Radio, 
-  LogOut, 
-  AlertCircle,
   ArrowLeft,
+  LayoutDashboard,
+  CarFront,
+  Cpu,
+  Radio,
+  Activity,
+  Settings,
+  Plus,
+  Edit2,
+  Trash2,
+  ExternalLink,
   Copy,
   Check,
-  ExternalLink
+  AlertCircle,
+  CheckCircle2,
+  Key,
+  Power,
+  Search,
+  Link,
+  Unlink,
+  X,
+  Clock,
+  Battery,
+  Wifi
 } from 'lucide-react';
 
 export default function ClientDetail() {
   const { clientId } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, getToken } = useAuth();
   const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
 
-  // Make local storage keys specific to this client (for fallback)
-  const brokerKey = `parq_broker_${clientId}`;
-  const topicKey = `parq_topic_${clientId}`;
-  const statusKey = `parq_broker_status_${clientId}`;
-  const slotsKey = `parq_slots_${clientId}`;
+  // Active Tab state: 'overview' | 'slots' | 'devices'
+  const [activeTab, setActiveTab] = useState('overview');
 
+  // Helper to obtain a valid Bearer token header
+  const getAuthHeader = async () => {
+    let token = null;
+    if (getToken) {
+      token = await getToken();
+    }
+    if (!token && user?.token) {
+      token = user.token;
+    }
+    if (!token && isSupabaseConfigured && supabase) {
+      const { data: { session } } = await supabase.auth.getSession();
+      token = session?.access_token;
+    }
+    return token ? { 'Authorization': `Bearer ${token}` } : {};
+  };
+
+  // Client Data States
+  const [client, setClient] = useState(null);
   const [broker, setBroker] = useState('wss://broker.emqx.io:8084/mqtt');
   const [topic, setTopic] = useState(`parq/${clientId}/+/status`);
   const [status, setStatus] = useState('Disconnected');
-  const [client, setClient] = useState(null);
   const [clientToken, setClientToken] = useState(null);
-  const [slots, setSlots] = useState({});
-  const [logs, setLogs] = useState([]);
-  const [newSlotId, setNewSlotId] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
 
-  const [copied, setCopied] = useState(false);
+  // Slots & Devices Data States
+  const [slots, setSlots] = useState([]);
+  const [devices, setDevices] = useState([]);
   const [unassignedDevices, setUnassignedDevices] = useState([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [logs, setLogs] = useState([]);
 
-  const fetchUnassignedDevices = async () => {
-    try {
-      const headers = { 'Authorization': `Bearer ${user?.token || ''}` };
-      const res = await fetch(`${API_URL}/devices?unassigned=true`, { headers });
-      if (res.ok) {
-        const data = await res.json();
-        setUnassignedDevices(data);
-      }
-    } catch (err) {
-      console.warn('Failed to fetch unassigned devices:', err);
-    }
-  };
+  // Search & Filter
+  const [slotSearch, setSlotSearch] = useState('');
+  const [slotStatusFilter, setSlotStatusFilter] = useState('All');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [deviceStatusFilter, setDeviceStatusFilter] = useState('All');
 
-  // Generate unique user dashboard link dynamically using token
+  // Copy states
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  // MQTT client ref (for client fallback mode)
+  const mqttClientRef = useRef(null);
+
+  // Modals
+  const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
+  const [clientFormName, setClientFormName] = useState('');
+  const [clientFormEmail, setClientFormEmail] = useState('');
+  const [clientFormPhone, setClientFormPhone] = useState('');
+  const [clientFormLocation, setClientFormLocation] = useState('');
+  const [clientFormStatus, setClientFormStatus] = useState('Connected');
+
+  // Slot Modals
+  const [isAddSlotModalOpen, setIsAddSlotModalOpen] = useState(false);
+  const [isEditSlotModalOpen, setIsEditSlotModalOpen] = useState(false);
+  const [slotFormNumber, setSlotFormNumber] = useState('');
+  const [slotFormDevice, setSlotFormDevice] = useState('');
+  const [slotFormStatus, setSlotFormStatus] = useState(0);
+  const [slotFormDistance, setSlotFormDistance] = useState('—');
+  const [editingSlot, setEditingSlot] = useState(null);
+
+  // Device Modals
+  const [isRegisterDeviceModalOpen, setIsRegisterDeviceModalOpen] = useState(false);
+  const [isAssignExistingModalOpen, setIsAssignExistingModalOpen] = useState(false);
+  const [isEditDeviceModalOpen, setIsEditDeviceModalOpen] = useState(false);
+  const [editingDevice, setEditingDevice] = useState(null);
+  const [deviceFormId, setDeviceFormId] = useState('');
+  const [deviceFormName, setDeviceFormName] = useState('');
+  const [deviceFormType, setDeviceFormType] = useState('Ultrasonic Slot Sensor');
+  const [deviceFormSlot, setDeviceFormSlot] = useState('');
+  const [deviceFormStatus, setDeviceFormStatus] = useState('Active');
+  const [selectedExistingDeviceId, setSelectedExistingDeviceId] = useState('');
+
+  // Password reset modal
+  const [isResetPasswordModalOpen, setIsResetPasswordModalOpen] = useState(false);
+  const [resetSuccessData, setResetSuccessData] = useState(null);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [copiedResetCreds, setCopiedResetCreds] = useState(false);
+
+  // Form error states
+  const [modalError, setModalError] = useState('');
+
+  // Unique client dashboard URL
   const userDashboardBase = import.meta.env.VITE_USER_DASHBOARD_URL 
     ? import.meta.env.VITE_USER_DASHBOARD_URL.replace(/\/$/, '')
     : `${window.location.protocol}//${window.location.hostname}:5174`;
-  // Fallback to clientId if token is not yet loaded or doesn't exist
-  const queryParam = clientToken ? `?token=${clientToken}` : `?clientId=${clientId}`;
-  const userDashboardUrl = `${userDashboardBase}/${queryParam}`;
+  const activeKey = clientToken || client?.dashboard_key || clientId;
+  const userDashboardUrl = `${userDashboardBase}/client/${activeKey}`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(userDashboardUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopiedUrl(true);
+    setTimeout(() => setCopiedUrl(false), 2000);
   };
 
-  // Initial connection check and setup
-  useEffect(() => {
-    fetchUnassignedDevices();
-    if (isSupabaseConfigured) {
-      // 1. Fetch client config
-      const fetchClientConfig = async () => {
-        try {
-          const headers = { 'Authorization': `Bearer ${user?.token || ''}` };
-          const res = await fetch(`${API_URL}/clients`, { headers });
-          if (res.ok) {
-            const data = await res.json();
-            const currentClient = data.find(c => c.id === clientId);
-            if (currentClient) {
-              setBroker(currentClient.broker_url || 'wss://broker.emqx.io:8084/mqtt');
-              setTopic(currentClient.topic || `parq/${clientId}/+/status`);
-              setStatus(currentClient.status || 'Disconnected');
-              if (currentClient.dashboard_token) {
-                setClientToken(currentClient.dashboard_token);
-              }
-            }
-          }
+  const nowTime = () => {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
 
-          // 2. Fetch existing slots
-          const slotsRes = await fetch(`${API_URL}/slots?client_id=${clientId}`, { headers });
-          if (slotsRes.ok) {
-            const slotsData = await slotsRes.json();
-            const slotsMap = {};
-            slotsData.forEach(s => {
-              const isOcc = s.status === 1;
-              const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? String(s.distance) : '—';
-              const label = s.label || (isOcc ? 'Occupied' : 'Empty');
-              const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
-              slotsMap[s.slot_number] = {
-                id: s.id,
-                slot_number: s.slot_number,
-                status: isOcc ? 1 : 0,
-                distance: dist,
-                label: label,
-                device_id: s.device_id || null,
-                lastSeen: timeStr
-              };
-            });
-            setSlots(slotsMap);
+  const addLog = (slotId, label, isOcc, dist) => {
+    setLogs(prev => {
+      const newLog = { id: Date.now() + Math.random(), slotId, label, isOcc, dist, time: nowTime() };
+      return [newLog, ...prev].slice(0, 30);
+    });
+  };
+
+  // 1. Fetch Client Profile & Configuration
+  const fetchClientProfile = async () => {
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch(`${API_URL}/clients`, { headers });
+      if (res.ok) {
+        const clientsList = await res.json();
+        const found = clientsList.find(c => c.id === clientId);
+        if (found) {
+          setClient(found);
+          setBroker(found.broker_url || 'wss://broker.emqx.io:8084/mqtt');
+          setTopic(found.topic || `parq/${clientId}/+/status`);
+          setStatus(found.status || 'Connected');
+          if (found.dashboard_key || found.dashboard_token) {
+            setClientToken(found.dashboard_key || found.dashboard_token);
           }
-        } catch (err) {
-          console.warn('Backend API connection failed, using local storage fallback:', err);
         }
-      };
+      }
+    } catch (err) {
+      console.warn('Error fetching client profile:', err);
+    }
+  };
 
-      fetchClientConfig();
+  // 2. Fetch Slots for this Client
+  const fetchClientSlots = async () => {
+    try {
+      const headers = await getAuthHeader();
+      // Try dedicated client-scoped endpoint first
+      let res = await fetch(`${API_URL}/clients/${clientId}/slots`, { headers });
+      if (!res.ok) {
+        // Fallback to query param
+        res = await fetch(`${API_URL}/slots?client_id=${clientId}`, { headers });
+      }
 
-      // 3. Subscribe to real-time updates for Slots in Supabase
-      const channel = supabase
-        .channel(`public:slots:client_id=eq.${clientId}`)
-        .on('postgres_changes', { 
-          event: '*', 
-          schema: 'public', 
-          table: 'slots', 
-          filter: `client_id=eq.${clientId}` 
+      if (res.ok) {
+        const data = await res.json();
+        setSlots(data || []);
+      }
+    } catch (err) {
+      console.warn('Error fetching client slots:', err);
+    }
+  };
+
+  // 3. Fetch Devices for this Client
+  const fetchClientDevices = async () => {
+    try {
+      const headers = await getAuthHeader();
+      let res = await fetch(`${API_URL}/clients/${clientId}/devices`, { headers });
+      if (!res.ok) {
+        // Fallback
+        res = await fetch(`${API_URL}/devices`, { headers });
+        if (res.ok) {
+          const allDevs = await res.json();
+          const filtered = allDevs.filter(d => d.client_id === clientId);
+          setDevices(filtered);
+          return;
+        }
+      } else {
+        const data = await res.json();
+        setDevices(data || []);
+      }
+    } catch (err) {
+      console.warn('Error fetching client devices:', err);
+    }
+  };
+
+  // 4. Fetch Unassigned Devices from Global Inventory
+  const fetchUnassignedDevices = async () => {
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch(`${API_URL}/devices?unassigned=true`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setUnassignedDevices(data || []);
+      }
+    } catch (err) {
+      console.warn('Error fetching unassigned devices:', err);
+    }
+  };
+
+  // Initial Load and Realtime Subscriptions
+  useEffect(() => {
+    setIsLoading(true);
+    Promise.all([
+      fetchClientProfile(),
+      fetchClientSlots(),
+      fetchClientDevices(),
+      fetchUnassignedDevices()
+    ]).finally(() => setIsLoading(false));
+
+    // Supabase Realtime Channels
+    if (isSupabaseConfigured && supabase) {
+      // Channel 1: Slots for this client
+      const slotsChannel = supabase
+        .channel(`client_detail_slots:${clientId}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'slots',
+          filter: `client_id=eq.${clientId}`
         }, payload => {
-          const updatedSlot = payload.new;
-          const deletedSlot = payload.old;
-          
           if (payload.eventType === 'DELETE') {
+            setSlots(prev => prev.filter(s => s.id !== payload.old.id && s.slot_number !== payload.old.slot_number));
+          } else if (payload.eventType === 'INSERT') {
             setSlots(prev => {
-              const copy = { ...prev };
-              // Supabase Postgres changes DELETE only contains primary key id in payload.old
-              const entry = Object.entries(copy).find(([k, v]) => v.id === deletedSlot.id || k === deletedSlot.slot_number);
-              if (entry) {
-                delete copy[entry[0]];
-              } else if (deletedSlot.slot_number) {
-                delete copy[deletedSlot.slot_number];
-              }
-              return copy;
+              const filtered = prev.filter(s => s.id !== payload.new.id && s.slot_number !== payload.new.slot_number);
+              return [...filtered, payload.new].sort((a, b) => a.slot_number.localeCompare(b.slot_number));
             });
-          } else if (updatedSlot && updatedSlot.slot_number) {
-            const isOcc = updatedSlot.status === 1;
-            const dist = (updatedSlot.distance !== undefined && updatedSlot.distance !== null && updatedSlot.distance !== '—' && updatedSlot.distance !== '') ? String(updatedSlot.distance) : '—';
-            const label = updatedSlot.label || (isOcc ? 'Occupied' : 'Empty');
-            const timeStr = updatedSlot.last_seen ? new Date(updatedSlot.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now';
-
-            setSlots(prev => ({
-              ...prev,
-              [updatedSlot.slot_number]: {
-                id: updatedSlot.id,
-                slot_number: updatedSlot.slot_number,
-                status: isOcc ? 1 : 0,
-                distance: dist,
-                label: label,
-                device_id: updatedSlot.device_id || null,
-                lastSeen: timeStr
+            addLog(payload.new.slot_number, payload.new.label || 'Updated', payload.new.status === 1, payload.new.distance);
+          } else if (payload.eventType === 'UPDATE') {
+            setSlots(prev => prev.map(s => {
+              if (s.id === payload.new.id || s.slot_number === payload.new.slot_number) {
+                return { ...s, ...payload.new };
               }
+              return s;
             }));
-            
-            // Add live log entry
-            addLog(updatedSlot.slot_number, label, isOcc, dist);
+            addLog(payload.new.slot_number, payload.new.label || 'Updated', payload.new.status === 1, payload.new.distance);
           }
         })
         .subscribe();
 
-      // 4. Subscribe to client status changes
+      // Channel 2: Devices for this client
+      const devicesChannel = supabase
+        .channel(`client_detail_devices:${clientId}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'devices'
+        }, () => {
+          fetchClientDevices();
+          fetchUnassignedDevices();
+        })
+        .subscribe();
+
+      // Channel 3: Client record updates
       const clientChannel = supabase
-        .channel(`public:clients:id=eq.${clientId}`)
+        .channel(`client_detail_client:${clientId}`)
         .on('postgres_changes', {
           event: 'UPDATE',
           schema: 'public',
           table: 'clients',
           filter: `id=eq.${clientId}`
         }, payload => {
-          if (payload.new && payload.new.status) {
-            setStatus(payload.new.status);
+          if (payload.new) {
+            setClient(prev => ({ ...prev, ...payload.new }));
+            if (payload.new.status) setStatus(payload.new.status);
+            if (payload.new.broker_url) setBroker(payload.new.broker_url);
+            if (payload.new.topic) setTopic(payload.new.topic);
           }
         })
         .subscribe();
 
       return () => {
-        supabase.removeChannel(channel);
+        supabase.removeChannel(slotsChannel);
+        supabase.removeChannel(devicesChannel);
         supabase.removeChannel(clientChannel);
       };
-    } else {
-      // Local Storage Fallback Mode
-      setBroker(localStorage.getItem(brokerKey) || 'wss://broker.emqx.io:8084/mqtt');
-      setTopic(localStorage.getItem(topicKey) || `parq/${clientId}/+/status`);
-      
-      const savedSlots = localStorage.getItem(slotsKey);
-      if (savedSlots) {
-        setSlots(JSON.parse(savedSlots));
-      }
-
-      const savedStatus = localStorage.getItem(statusKey);
-      if (savedStatus === 'connected') {
-        connectToBroker(localStorage.getItem(brokerKey), localStorage.getItem(topicKey));
-      }
-      
-      return () => {
-        if (client) {
-          client.end();
-        }
-      };
     }
-    // eslint-disable-next-line
-  }, [clientId, user?.token]); 
+  }, [clientId]);
 
-  // Sync slots to localStorage only in fallback mode
+  // Periodic safety refresh every 10 seconds for devices ping/health
   useEffect(() => {
-    if (!isSupabaseConfigured) {
-      localStorage.setItem(slotsKey, JSON.stringify(slots));
+    const timer = setInterval(() => {
+      fetchClientSlots();
+      fetchClientDevices();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [clientId]);
+
+  // ==========================================
+  // Client Management Handlers
+  // ==========================================
+
+  const handleOpenEditClientModal = () => {
+    if (!client) return;
+    setClientFormName(client.name || '');
+    setClientFormEmail(client.email || '');
+    setClientFormPhone(client.phone || '');
+    setClientFormLocation(client.location || '');
+    setClientFormStatus(client.status || 'Connected');
+    setModalError('');
+    setIsEditClientModalOpen(true);
+  };
+
+  const handleSaveClientDetails = async (e) => {
+    e.preventDefault();
+    if (!clientFormName.trim()) {
+      setModalError('Client name is required.');
+      return;
     }
-  }, [slots, slotsKey]);
 
-  const nowTime = () => {
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  };
-
-  const slotIdFromTopic = (t) => {
-    const parts = t.split('/');
-    return parts.length >= 2 ? parts[parts.length - 2] : t;
-  };
-
-  const addLog = (slotId, label, isOcc, dist) => {
-    setLogs(prev => {
-      const newLog = { id: Date.now(), slotId, label, isOcc, dist, time: nowTime() };
-      return [newLog, ...prev].slice(0, 30);
-    });
-  };
-
-  const handleMessage = (topic, payload) => {
-    const slotId = slotIdFromTopic(topic);
-    let data = {};
     try {
-      data = JSON.parse(payload.toString());
-    } catch {
-      const raw = parseInt(payload.toString());
-      data = { status: isNaN(raw) ? 0 : raw, distance: '—', label: raw === 1 ? 'Occupied' : 'Empty' };
+      const headers = await getAuthHeader();
+      const res = await fetch(`${API_URL}/clients/${clientId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          name: clientFormName.trim(),
+          email: clientFormEmail.trim(),
+          phone: clientFormPhone.trim(),
+          location: clientFormLocation.trim(),
+          status: clientFormStatus
+        })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to update client');
+      }
+
+      const updated = await res.json();
+      setClient(prev => ({ ...prev, ...updated }));
+      setStatus(updated.status || clientFormStatus);
+      setIsEditClientModalOpen(false);
+    } catch (err) {
+      setModalError(err.message);
     }
-
-    const isOcc = data.status === 1;
-    const label = data.label || (isOcc ? 'Occupied' : 'Empty');
-    const dist = data.distance !== undefined ? data.distance : '—';
-
-    setSlots(prev => ({
-      ...prev,
-      [slotId]: { status: data.status, distance: dist, label, lastSeen: nowTime() }
-    }));
-    addLog(slotId, label, isOcc, dist);
   };
 
-  const connectToBroker = (bUrl, bTopic) => {
-    setIsLoading(true);
-    setStatus('Connecting...');
-    
-    if (client) {
-      client.end();
+  const handleRegeneratePassword = async () => {
+    setIsResettingPassword(true);
+    setResetSuccessData(null);
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch(`${API_URL}/clients/${clientId}/regenerate-password`, {
+        method: 'POST',
+        headers
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to regenerate credentials');
+      }
+
+      const data = await res.json();
+      setResetSuccessData(data);
+      setIsResetPasswordModalOpen(true);
+    } catch (err) {
+      alert(`Error resetting password: ${err.message}`);
+    } finally {
+      setIsResettingPassword(false);
     }
-
-    const mqttClientId = `parq_admin_${clientId}_${Math.random().toString(16).slice(2, 8)}`;
-    const mqttClient = mqtt.connect(bUrl, { clientId: mqttClientId, clean: true, reconnectPeriod: 3000 });
-
-    mqttClient.on('connect', () => {
-      setStatus('Connected');
-      localStorage.setItem(statusKey, 'connected');
-      mqttClient.subscribe(bTopic);
-      setIsLoading(false);
-    });
-
-    mqttClient.on('message', handleMessage);
-    
-    mqttClient.on('error', (err) => {
-      setStatus(`Error: ${err.message}`);
-      setIsLoading(false);
-    });
-    
-    mqttClient.on('reconnect', () => setStatus('Reconnecting...'));
-    
-    mqttClient.on('offline', () => {
-      setStatus('Offline');
-      setIsLoading(false);
-    });
-
-    setClient(mqttClient);
   };
 
-  const handleSaveAndConnect = async () => {
-    if (!broker || !topic) return alert('Broker and Topic are required.');
-    
-    if (isSupabaseConfigured) {
-      setStatus('Connected'); // Node backend starts subscribing immediately
-      
+  // Toggle client status
+  const handleToggleClientStatus = async () => {
+    const newStatus = status === 'Disabled' ? 'Connected' : 'Disabled';
+    const actionDesc = newStatus === 'Disabled' ? 'disable access for' : 're-enable access for';
+
+    if (window.confirm(`Are you sure you want to ${actionDesc} this client?`)) {
       try {
+        setStatus(newStatus);
+        const headers = await getAuthHeader();
         await fetch(`${API_URL}/clients/${clientId}`, {
           method: 'PUT',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${user?.token || ''}`
-          },
-          body: JSON.stringify({
-            broker_url: broker,
-            topic: topic,
-            status: 'Connected'
-          })
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ status: newStatus })
         });
       } catch (err) {
-        console.error('Failed to sync save/connect with backend:', err);
+        console.error('Failed to toggle client status:', err);
       }
-    } else {
-      localStorage.setItem(brokerKey, broker);
-      localStorage.setItem(topicKey, topic);
-      connectToBroker(broker, topic);
     }
   };
 
-  const handleDisconnect = async () => {
-    if (isSupabaseConfigured) {
-      setStatus('Disconnected');
-      setSlots({});
-      
-      try {
-        await fetch(`${API_URL}/clients/${clientId}`, {
-          method: 'PUT',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${user?.token || ''}`
-          },
-          body: JSON.stringify({
-            status: 'Disconnected'
-          })
-        });
-      } catch (err) {
-        console.error('Failed to disconnect on backend:', err);
+  // ==========================================
+  // Slot Management Handlers
+  // ==========================================
+
+  const handleOpenAddSlotModal = () => {
+    setSlotFormNumber('');
+    setSlotFormDevice('');
+    setSlotFormStatus(0);
+    setSlotFormDistance('—');
+    setModalError('');
+    fetchUnassignedDevices();
+    setIsAddSlotModalOpen(true);
+  };
+
+  const handleSaveAddSlot = async (e) => {
+    e.preventDefault();
+    if (!slotFormNumber.trim()) {
+      setModalError('Slot ID / Number is required.');
+      return;
+    }
+
+    const cleanSlotNumber = slotFormNumber.trim().toUpperCase();
+
+    // Check duplicate locally
+    if (slots.some(s => s.slot_number?.toUpperCase() === cleanSlotNumber)) {
+      setModalError(`Slot "${cleanSlotNumber}" already exists for this client.`);
+      return;
+    }
+
+    try {
+      const headers = await getAuthHeader();
+      const payload = {
+        client_id: clientId,
+        slot_number: cleanSlotNumber,
+        device_id: slotFormDevice ? slotFormDevice.trim() : null,
+        status: Number(slotFormStatus),
+        distance: slotFormDistance || '—',
+        label: Number(slotFormStatus) === 1 ? 'Occupied' : 'Empty'
+      };
+
+      const res = await fetch(`${API_URL}/clients/${clientId}/slots`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to create slot');
       }
-    } else {
-      if (client) client.end();
-      localStorage.removeItem(statusKey);
-      setStatus('Disconnected');
-      setClient(null);
-      setSlots({});
-      localStorage.removeItem(slotsKey);
+
+      setIsAddSlotModalOpen(false);
+      fetchClientSlots();
+      fetchClientDevices();
+      fetchUnassignedDevices();
+    } catch (err) {
+      setModalError(err.message);
     }
   };
 
-  const handleAddSlot = async () => {
-    const id = newSlotId.trim().toLowerCase();
-    if (!id) return alert('Enter slot ID');
-    if (slots[id]) return alert('Slot already exists');
-    if (!selectedDeviceId) return alert('Please select a hardware sensor to deploy.');
-    
-    // Optimistic Update
-    setSlots(prev => ({
-      ...prev,
-      [id]: { 
-        status: 0, 
-        distance: '—', 
-        label: 'Empty', 
-        lastSeen: 'Never',
-        device_id: selectedDeviceId 
-      }
-    }));
-    setNewSlotId('');
-    setSelectedDeviceId('');
+  const handleOpenEditSlotModal = (slot) => {
+    setEditingSlot(slot);
+    setSlotFormNumber(slot.slot_number || '');
+    setSlotFormDevice(slot.device_id || '');
+    setSlotFormStatus(slot.status !== undefined ? slot.status : 0);
+    setSlotFormDistance(slot.distance || '—');
+    setModalError('');
+    fetchUnassignedDevices();
+    setIsEditSlotModalOpen(true);
+  };
 
-    if (isSupabaseConfigured) {
+  const handleSaveEditSlot = async (e) => {
+    e.preventDefault();
+    if (!editingSlot) return;
+    if (!slotFormNumber.trim()) {
+      setModalError('Slot number is required.');
+      return;
+    }
+
+    const cleanSlotNumber = slotFormNumber.trim().toUpperCase();
+
+    try {
+      const headers = await getAuthHeader();
+      const slotIdentifier = editingSlot.id || editingSlot.slot_number;
+      const payload = {
+        slot_number: cleanSlotNumber,
+        device_id: slotFormDevice ? slotFormDevice.trim() : null,
+        status: Number(slotFormStatus),
+        distance: slotFormDistance || '—',
+        label: Number(slotFormStatus) === 1 ? 'Occupied' : 'Empty'
+      };
+
+      const res = await fetch(`${API_URL}/clients/${clientId}/slots/${slotIdentifier}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to update slot');
+      }
+
+      setIsEditSlotModalOpen(false);
+      fetchClientSlots();
+      fetchClientDevices();
+      fetchUnassignedDevices();
+    } catch (err) {
+      setModalError(err.message);
+    }
+  };
+
+  const handleDeleteSlot = async (slot) => {
+    const slotNum = slot.slot_number || slot.id;
+    if (window.confirm(`Are you sure you want to delete Slot "${slotNum}"?`)) {
       try {
-        await fetch(`${API_URL}/slots`, {
-          method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${user?.token || ''}`
-          },
-          body: JSON.stringify({
-            client_id: clientId,
-            slot_number: id,
-            device_id: selectedDeviceId,
-            status: 0,
-            distance: '—',
-            label: 'Empty'
-          })
+        const headers = await getAuthHeader();
+        const slotIdentifier = slot.id || slot.slot_number;
+        const res = await fetch(`${API_URL}/clients/${clientId}/slots/${slotIdentifier}`, {
+          method: 'DELETE',
+          headers
         });
+
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.error || 'Failed to delete slot');
+        }
+
+        fetchClientSlots();
+        fetchClientDevices();
         fetchUnassignedDevices();
       } catch (err) {
-        console.error('Failed to create slot in database:', err);
+        alert(`Error deleting slot: ${err.message}`);
       }
     }
   };
 
-  const handleRemoveSlot = async (id) => {
-    // Optimistic Update
-    setSlots(prev => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
+  const handleToggleSlotStatus = async (slot) => {
+    const newStatus = slot.status === 1 ? 0 : 1;
+    const newLabel = newStatus === 1 ? 'Occupied' : 'Empty';
 
-    if (isSupabaseConfigured) {
+    // Optimistic UI update
+    setSlots(prev => prev.map(s => s.id === slot.id || s.slot_number === slot.slot_number ? {
+      ...s,
+      status: newStatus,
+      label: newLabel,
+      last_seen: new Date().toISOString()
+    } : s));
+
+    try {
+      const headers = await getAuthHeader();
+      const slotIdentifier = slot.id || slot.slot_number;
+      await fetch(`${API_URL}/clients/${clientId}/slots/${slotIdentifier}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          status: newStatus,
+          label: newLabel
+        })
+      });
+    } catch (err) {
+      console.error('Failed to toggle slot status:', err);
+      fetchClientSlots();
+    }
+  };
+
+  const handleQuickUnassignSlotDevice = async (slot) => {
+    if (!slot.device_id) return;
+    if (window.confirm(`Unassign sensor "${slot.device_id}" from slot "${slot.slot_number}"?`)) {
       try {
-        // Find UUID of this slot first
-        const headers = { 'Authorization': `Bearer ${user?.token || ''}` };
-        const slotsRes = await fetch(`${API_URL}/slots?client_id=${clientId}`, { headers });
-        if (slotsRes.ok) {
-          const slotsData = await slotsRes.json();
-          const target = slotsData.find(s => s.slot_number === id);
-          if (target) {
-            await fetch(`${API_URL}/slots/${target.id}`, {
-              method: 'DELETE',
-              headers
-            });
-            setTimeout(fetchUnassignedDevices, 300);
-          }
-        }
+        const headers = await getAuthHeader();
+        const slotIdentifier = slot.id || slot.slot_number;
+        await fetch(`${API_URL}/clients/${clientId}/slots/${slotIdentifier}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ device_id: null })
+        });
+        fetchClientSlots();
+        fetchClientDevices();
+        fetchUnassignedDevices();
       } catch (err) {
-        console.error('Failed to remove slot from database:', err);
+        alert(`Failed to unassign device: ${err.message}`);
       }
     }
   };
 
-  const totalSlots = Object.keys(slots).length;
-  const occupiedSlots = Object.values(slots).filter(s => s.status === 1).length;
-  const emptySlots = totalSlots - occupiedSlots;
+  // ==========================================
+  // Device Management Handlers
+  // ==========================================
+
+  const handleOpenRegisterDeviceModal = () => {
+    setDeviceFormId('');
+    setDeviceFormName('');
+    setDeviceFormType('Ultrasonic Slot Sensor');
+    setDeviceFormSlot('');
+    setDeviceFormStatus('Active');
+    setModalError('');
+    setIsRegisterDeviceModalOpen(true);
+  };
+
+  const handleSaveRegisterDevice = async (e) => {
+    e.preventDefault();
+    if (!deviceFormId.trim()) {
+      setModalError('Device ID is required.');
+      return;
+    }
+    if (!deviceFormName.trim()) {
+      setModalError('Device Name is required.');
+      return;
+    }
+
+    try {
+      const headers = await getAuthHeader();
+      const payload = {
+        id: deviceFormId.trim(),
+        name: deviceFormName.trim(),
+        type: deviceFormType,
+        status: deviceFormStatus,
+        slot_number: deviceFormSlot ? deviceFormSlot.trim().toUpperCase() : null
+      };
+
+      const res = await fetch(`${API_URL}/clients/${clientId}/devices`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to register device');
+      }
+
+      setIsRegisterDeviceModalOpen(false);
+      fetchClientSlots();
+      fetchClientDevices();
+      fetchUnassignedDevices();
+    } catch (err) {
+      setModalError(err.message);
+    }
+  };
+
+  const handleOpenAssignExistingModal = () => {
+    setSelectedExistingDeviceId('');
+    setDeviceFormSlot('');
+    setModalError('');
+    fetchUnassignedDevices();
+    setIsAssignExistingModalOpen(true);
+  };
+
+  const handleSaveAssignExisting = async (e) => {
+    e.preventDefault();
+    if (!selectedExistingDeviceId) {
+      setModalError('Please select a device from the unassigned inventory.');
+      return;
+    }
+
+    try {
+      const headers = await getAuthHeader();
+      const payload = {
+        slot_number: deviceFormSlot ? deviceFormSlot.trim().toUpperCase() : null
+      };
+
+      const res = await fetch(`${API_URL}/clients/${clientId}/devices/${selectedExistingDeviceId}/assign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to assign device');
+      }
+
+      setIsAssignExistingModalOpen(false);
+      fetchClientSlots();
+      fetchClientDevices();
+      fetchUnassignedDevices();
+    } catch (err) {
+      setModalError(err.message);
+    }
+  };
+
+  const handleOpenEditDeviceModal = (dev) => {
+    setEditingDevice(dev);
+    setDeviceFormId(dev.id);
+    setDeviceFormName(dev.name || '');
+    setDeviceFormType(dev.type || 'Ultrasonic Slot Sensor');
+    setDeviceFormSlot(dev.assigned_slot || '');
+    setDeviceFormStatus(dev.status || 'Active');
+    setModalError('');
+    setIsEditDeviceModalOpen(true);
+  };
+
+  const handleSaveEditDevice = async (e) => {
+    e.preventDefault();
+    if (!editingDevice) return;
+    if (!deviceFormName.trim()) {
+      setModalError('Device Name is required.');
+      return;
+    }
+
+    try {
+      const headers = await getAuthHeader();
+      const payload = {
+        name: deviceFormName.trim(),
+        type: deviceFormType,
+        status: deviceFormStatus,
+        slot_number: deviceFormSlot ? deviceFormSlot.trim().toUpperCase() : null
+      };
+
+      const res = await fetch(`${API_URL}/clients/${clientId}/devices/${editingDevice.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to update device');
+      }
+
+      setIsEditDeviceModalOpen(false);
+      fetchClientSlots();
+      fetchClientDevices();
+      fetchUnassignedDevices();
+    } catch (err) {
+      setModalError(err.message);
+    }
+  };
+
+  const handleUnassignDeviceFromSlot = async (dev) => {
+    if (window.confirm(`Unassign device "${dev.id}" from its current slot?`)) {
+      try {
+        const headers = await getAuthHeader();
+        await fetch(`${API_URL}/clients/${clientId}/devices/${dev.id}/unassign`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ scope: 'slot' })
+        });
+        fetchClientSlots();
+        fetchClientDevices();
+        fetchUnassignedDevices();
+      } catch (err) {
+        alert(`Error unassigning device from slot: ${err.message}`);
+      }
+    }
+  };
+
+  const handleUnassignDeviceFromClient = async (dev) => {
+    if (window.confirm(`Unassign device "${dev.id}" completely from ${client?.name || clientId}? It will return to the global unassigned inventory.`)) {
+      try {
+        const headers = await getAuthHeader();
+        await fetch(`${API_URL}/clients/${clientId}/devices/${dev.id}/unassign`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ scope: 'all' })
+        });
+        fetchClientSlots();
+        fetchClientDevices();
+        fetchUnassignedDevices();
+      } catch (err) {
+        alert(`Error unassigning device: ${err.message}`);
+      }
+    }
+  };
+
+  const handleDeleteDevice = async (dev) => {
+    if (window.confirm(`Are you sure you want to permanently delete device "${dev.id}"?`)) {
+      try {
+        const headers = await getAuthHeader();
+        await fetch(`${API_URL}/clients/${clientId}/devices/${dev.id}`, {
+          method: 'DELETE',
+          headers
+        });
+        fetchClientSlots();
+        fetchClientDevices();
+        fetchUnassignedDevices();
+      } catch (err) {
+        alert(`Error deleting device: ${err.message}`);
+      }
+    }
+  };
+
+  // ==========================================
+  // Calculated Metrics & Filtering
+  // ==========================================
+
+  const totalSlotsCount = slots.length;
+  const occupiedSlotsCount = slots.filter(s => Number(s.status) === 1).length;
+  const emptySlotsCount = totalSlotsCount - occupiedSlotsCount;
+
+  const totalDevicesCount = devices.length;
+  const activeDevicesCount = devices.filter(d => d.status === 'Active').length;
+  const inactiveDevicesCount = totalDevicesCount - activeDevicesCount;
+
+  const filteredSlots = useMemo(() => {
+    return slots.filter(s => {
+      const matchSearch = (s.slot_number || '').toLowerCase().includes(slotSearch.toLowerCase()) ||
+                          (s.device_id || '').toLowerCase().includes(slotSearch.toLowerCase());
+      if (slotStatusFilter === 'All') return matchSearch;
+      if (slotStatusFilter === 'Empty') return matchSearch && Number(s.status) === 0;
+      if (slotStatusFilter === 'Occupied') return matchSearch && Number(s.status) === 1;
+      return matchSearch;
+    });
+  }, [slots, slotSearch, slotStatusFilter]);
+
+  const filteredDevices = useMemo(() => {
+    return devices.filter(d => {
+      const matchSearch = (d.id || '').toLowerCase().includes(deviceSearch.toLowerCase()) ||
+                          (d.name || '').toLowerCase().includes(deviceSearch.toLowerCase()) ||
+                          (d.assigned_slot || '').toLowerCase().includes(deviceSearch.toLowerCase());
+      if (deviceStatusFilter === 'All') return matchSearch;
+      if (deviceStatusFilter === 'Active') return matchSearch && d.status === 'Active';
+      if (deviceStatusFilter === 'Inactive') return matchSearch && d.status !== 'Active';
+      return matchSearch;
+    });
+  }, [devices, deviceSearch, deviceStatusFilter]);
 
   return (
     <>
-      <div style={{ marginBottom: '1.5rem' }}>
-        <button className="btn-secondary btn" onClick={() => navigate('/clients')} style={{ padding: '0.5rem 1rem', fontSize: '0.8rem' }}>
-          <ArrowLeft size={14} /> Back to Clients
+      {/* Top Breadcrumb & Navigation */}
+      <div style={{ marginBottom: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <button 
+          className="btn-secondary btn" 
+          onClick={() => navigate('/clients')} 
+          style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+        >
+          <ArrowLeft size={16} /> Back to Clients
+        </button>
+
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <button 
+            className="btn btn-secondary"
+            onClick={handleRegeneratePassword}
+            disabled={isResettingPassword}
+            style={{ padding: '0.5rem 0.85rem', fontSize: '0.82rem' }}
+          >
+            <Key size={14} /> View / Reset Credentials
+          </button>
+          <button 
+            className="btn btn-secondary"
+            onClick={handleOpenEditClientModal}
+            style={{ padding: '0.5rem 0.85rem', fontSize: '0.82rem' }}
+          >
+            <Edit2 size={14} /> Edit Client Info
+          </button>
+          <a 
+            href={userDashboardUrl} 
+            target="_blank" 
+            rel="noopener noreferrer"
+            className="btn btn-primary"
+            style={{ padding: '0.5rem 1rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+          >
+            <ExternalLink size={14} /> Open Client Dashboard
+          </a>
+        </div>
+      </div>
+
+      {/* Client Header Banner Card */}
+      <div className="panel" style={{ padding: '1.5rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.25rem' }}>
+              <h1 style={{ fontSize: '1.6rem', fontWeight: 700, margin: 0 }}>
+                {client?.name || clientId}
+              </h1>
+              <span style={{ 
+                fontFamily: 'var(--font-mono)', 
+                fontSize: '0.8rem', 
+                background: 'var(--neutral-bg)', 
+                color: 'var(--text-secondary)',
+                padding: '0.2rem 0.6rem', 
+                borderRadius: '6px',
+                border: '1px solid var(--surface-border)'
+              }}>
+                {clientId}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '1.25rem', color: 'var(--text-secondary)', fontSize: '0.88rem', flexWrap: 'wrap', marginTop: '0.4rem' }}>
+              <span>✉️ <strong>{client?.email || 'No email specified'}</strong></span>
+              {client?.phone && <span>📞 {client.phone}</span>}
+              {client?.location && <span>📍 {client.location}</span>}
+              <span>🔗 Key: <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary-accent)' }}>{activeKey}</code></span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <div className="status-pill">
+              <div className={`status-dot ${status === 'Connected' ? 'connected' : status === 'Disabled' ? 'error' : ''}`}></div>
+              {status}
+            </div>
+            <button 
+              className="btn btn-secondary" 
+              onClick={handleToggleClientStatus}
+              title={status === 'Disabled' ? 'Enable Client Access' : 'Disable Client Access'}
+              style={{ color: status === 'Disabled' ? '#ef4444' : 'inherit', padding: '0.45rem 0.75rem', fontSize: '0.8rem' }}
+            >
+              <Power size={14} /> {status === 'Disabled' ? 'Enable Access' : 'Disable Access'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs Navigation */}
+      <div className="tabs-container">
+        <button 
+          className={`tab-btn ${activeTab === 'overview' ? 'active' : ''}`}
+          onClick={() => setActiveTab('overview')}
+        >
+          <LayoutDashboard size={16} /> Overview
+        </button>
+        <button 
+          className={`tab-btn ${activeTab === 'slots' ? 'active' : ''}`}
+          onClick={() => setActiveTab('slots')}
+        >
+          <CarFront size={16} /> Slots <span className="tab-badge">{totalSlotsCount}</span>
+        </button>
+        <button 
+          className={`tab-btn ${activeTab === 'devices' ? 'active' : ''}`}
+          onClick={() => setActiveTab('devices')}
+        >
+          <Radio size={16} /> Devices <span className="tab-badge">{totalDevicesCount}</span>
         </button>
       </div>
 
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Client: {clientId}</h1>
-          <p className="page-subtitle">Live parking monitor and connection settings for this client.</p>
-        </div>
-        <div className="status-pill">
-          <div className={`status-dot ${status === 'Connected' ? 'connected' : status.includes('Error') ? 'error' : ''}`}></div>
-          {status}
-        </div>
-      </div>
+      {/* ======================================================== */}
+      {/* TAB 1: OVERVIEW                                          */}
+      {/* ======================================================== */}
+      {activeTab === 'overview' && (
+        <>
+          {/* Summary KPI Cards */}
+          <div className="summary-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+            <div className="summary-card" onClick={() => setActiveTab('slots')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Total Slots</div>
+              <div className="summary-value val-total">{totalSlotsCount}</div>
+            </div>
+            <div className="summary-card" onClick={() => setActiveTab('slots')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Available Slots</div>
+              <div className="summary-value val-empty">{emptySlotsCount}</div>
+            </div>
+            <div className="summary-card" onClick={() => setActiveTab('slots')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Occupied Slots</div>
+              <div className="summary-value val-occupied">{occupiedSlotsCount}</div>
+            </div>
+            <div className="summary-card" onClick={() => setActiveTab('devices')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Assigned Devices</div>
+              <div className="summary-value" style={{ color: '#a855f7' }}>{totalDevicesCount}</div>
+            </div>
+            <div className="summary-card" onClick={() => setActiveTab('devices')} style={{ cursor: 'pointer' }}>
+              <div className="summary-label">Active Sensors</div>
+              <div className="summary-value" style={{ color: '#3b82f6' }}>{activeDevicesCount}</div>
+            </div>
+          </div>
 
-      <div className="summary-grid">
-        <div className="summary-card">
-          <div className="summary-label">Total Slots</div>
-          <div className="summary-value val-total">{totalSlots}</div>
-        </div>
-        <div className="summary-card">
-          <div className="summary-label">Available</div>
-          <div className="summary-value val-empty">{emptySlots}</div>
-        </div>
-        <div className="summary-card">
-          <div className="summary-label">Occupied</div>
-          <div className="summary-value val-occupied">{occupiedSlots}</div>
-        </div>
-      </div>
-
-      {/* Dynamic Link Generation Panel */}
-      <div className="panel" style={{ border: status === 'Connected' ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid var(--surface-border)', transition: 'all 0.3s ease' }}>
-        <div className="panel-title" style={{ color: status === 'Connected' ? '#22c55e' : 'var(--text-secondary)' }}>
-          <ExternalLink size={16} /> Client User Dashboard Link
-        </div>
-        
-        {status === 'Connected' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-              A live public monitor link has been successfully generated for this client. Users can view parking availability in real-time.
+          {/* Client Dashboard Dedicated Link Panel */}
+          <div className="panel" style={{ border: status === 'Connected' ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid var(--surface-border)' }}>
+            <div className="panel-title" style={{ color: status === 'Connected' ? '#16a34a' : 'var(--text-secondary)' }}>
+              <ExternalLink size={16} /> Client User Dashboard Link
+            </div>
+            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1rem', lineHeight: '1.5' }}>
+              The client accesses their read-only parking availability dashboard via their dedicated unique URL. They can monitor live slots, parking metrics, and real-time occupancy.
             </p>
-            <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
               <input 
                 className="input-field" 
                 readOnly
                 value={userDashboardUrl} 
-                style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '0.85rem', color: '#22c55e', background: 'rgba(34, 197, 94, 0.05)', borderColor: 'rgba(34, 197, 94, 0.2)', minWidth: '200px' }}
+                style={{ 
+                  flex: 1, 
+                  fontFamily: 'var(--font-mono)', 
+                  fontSize: '0.85rem', 
+                  color: '#16a34a', 
+                  background: 'rgba(34, 197, 94, 0.04)', 
+                  borderColor: 'rgba(34, 197, 94, 0.25)', 
+                  minWidth: '240px' 
+                }}
               />
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" onClick={handleCopyLink} style={{ display: 'inline-flex', gap: '0.5rem', minWidth: '120px' }}>
-                  {copied ? <Check size={16} color="#22c55e" /> : <Copy size={16} />}
-                  {copied ? 'Copied!' : 'Copy Link'}
-                </button>
-                <button className="btn btn-primary" onClick={() => window.open(userDashboardUrl, '_blank')}>
-                  <ExternalLink size={16} /> Launch Monitor
-                </button>
+              <button 
+                className="btn btn-secondary" 
+                onClick={handleCopyLink} 
+                style={{ display: 'inline-flex', gap: '0.5rem', minWidth: '110px' }}
+              >
+                {copiedUrl ? <Check size={16} color="#16a34a" /> : <Copy size={16} />}
+                {copiedUrl ? 'Copied!' : 'Copy Link'}
+              </button>
+              <a 
+                href={userDashboardUrl} 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                className="btn btn-primary"
+              >
+                <ExternalLink size={16} /> Launch Monitor
+              </a>
+            </div>
+          </div>
+
+          {/* Infrastructure & Telemetry Parameters */}
+          <div className="form-row">
+            <div className="panel" style={{ flex: 1, marginBottom: 0 }}>
+              <div className="panel-title">
+                <Settings size={16} /> Client Profile Details
               </div>
+              <table style={{ width: '100%', fontSize: '0.88rem' }}>
+                <tbody>
+                  <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>Client Name</td>
+                    <td style={{ padding: '0.6rem 0', fontWeight: 600, textAlign: 'right' }}>{client?.name || clientId}</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>Client ID</td>
+                    <td style={{ padding: '0.6rem 0', fontFamily: 'var(--font-mono)', textAlign: 'right' }}>{clientId}</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>Login Email</td>
+                    <td style={{ padding: '0.6rem 0', fontFamily: 'var(--font-mono)', textAlign: 'right' }}>{client?.email || '—'}</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>Location</td>
+                    <td style={{ padding: '0.6rem 0', textAlign: 'right' }}>{client?.location || '—'}</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid var(--surface-border)' }}>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>MQTT Topic</td>
+                    <td style={{ padding: '0.6rem 0', fontFamily: 'var(--font-mono)', fontSize: '0.8rem', textAlign: 'right', color: 'var(--primary-accent)' }}>
+                      {client?.topic || `parq/${clientId}/+/status`}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style={{ padding: '0.6rem 0', color: 'var(--text-secondary)' }}>Broker URL</td>
+                    <td style={{ padding: '0.6rem 0', fontFamily: 'var(--font-mono)', fontSize: '0.8rem', textAlign: 'right' }}>
+                      {client?.broker_url || 'wss://broker.emqx.io:8084/mqtt'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="panel" style={{ flex: 1, marginBottom: 0 }}>
+              <div className="panel-title">
+                <Activity size={16} /> Live Real-Time Activity Log
+              </div>
+              <ul className="log-list" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+                {logs.length === 0 ? (
+                  <div className="empty-message" style={{ padding: '1.5rem' }}>Waiting for live device telemetry events...</div>
+                ) : (
+                  logs.map((log) => (
+                    <li key={log.id} className="log-item">
+                      <span className="l-slot">{log.slotId}</span>
+                      <span className={`l-event ${log.isOcc ? 'occ' : 'emp'}`}>{log.label}</span>
+                      <span className="l-dist">{log.dist !== '—' ? `${log.dist} mm` : '—'}</span>
+                      <span className="l-time">{log.time}</span>
+                    </li>
+                  ))
+                )}
+              </ul>
             </div>
           </div>
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '0.5rem 0' }}>
-            <AlertCircle size={20} color="var(--text-secondary)" style={{ opacity: 0.7 }} />
-            <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-              User Dashboard link will be generated once you configure the broker and establish a <strong>Connected</strong> state.
+        </>
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 2: SLOTS MANAGEMENT                                  */}
+      {/* ======================================================== */}
+      {activeTab === 'slots' && (
+        <div className="panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
+            <div>
+              <h2 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                Slots for {client?.name || clientId}
+              </h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: '0.2rem 0 0' }}>
+                Total: <strong>{totalSlotsCount}</strong> slots &nbsp;|&nbsp; 
+                Available: <span style={{ color: '#16a34a', fontWeight: 600 }}>{emptySlotsCount}</span> &nbsp;|&nbsp; 
+                Occupied: <span style={{ color: '#dc2626', fontWeight: 600 }}>{occupiedSlotsCount}</span>
+              </p>
             </div>
-          </div>
-        )}
-      </div>
 
-      <div className="panel">
-        <div className="panel-title">
-          <Settings size={16} /> Slot Management
-        </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Slot ID</th>
-              <th>Status</th>
-              <th>Provisioned Sensor</th>
-              <th>Distance</th>
-              <th>Last Seen</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {totalSlots === 0 ? (
-              <tr>
-                <td colSpan="6">
-                  <div className="empty-message">No slots configured. Add one below or wait for a sensor.</div>
-                </td>
-              </tr>
-            ) : (
-              Object.entries(slots).map(([id, s]) => (
-                <tr key={id}>
-                  <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{id.toUpperCase()}</td>
-                  <td>
-                    <span className={`badge ${s.status === 1 ? 'occupied' : s.status === 0 ? 'empty' : 'waiting'}`}>
-                      {s.status === 1 ? <AlertCircle size={12}/> : <Activity size={12}/>}
-                      {s.label}
-                    </span>
-                  </td>
-                  <td>
-                    {s.device_id ? (
-                      <span className="badge empty" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', color: '#a855f7', background: 'rgba(168, 85, 247, 0.05)', borderColor: 'rgba(168, 85, 247, 0.2)', padding: '0.2rem 0.5rem' }}>
-                        {s.device_id}
-                      </span>
-                    ) : (
-                      <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-                        None (Legacy)
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ fontFamily: 'var(--font-mono)' }}>{s.distance && s.distance !== '—' ? `${s.distance} mm` : '—'}</td>
-                  <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>{s.lastSeen}</td>
-                  <td>
-                    <button className="btn-danger-text" onClick={() => handleRemoveSlot(id)} title="Remove Slot">
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+            <button 
+              className="btn btn-primary" 
+              onClick={handleOpenAddSlotModal}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+            >
+              <Plus size={16} /> Add Slot
+            </button>
+          </div>
 
-      <div className="form-row">
-        <div className="panel" style={{ flex: 1, marginBottom: 0 }}>
-          <div className="panel-title" style={{ color: '#a855f7' }}>
-            <Radio size={16} /> Deploy & Provision Sensor
-          </div>
-          <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-            <label>Parking Slot ID</label>
-            <input 
-              className="input-field" 
-              value={newSlotId} 
-              onChange={e => setNewSlotId(e.target.value)}
-              placeholder="e.g. slot3"
-            />
-          </div>
-          <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-            <label>Select Unassigned Hardware Sensor</label>
+          {/* Search & Filter Bar */}
+          <div className="filter-bar" style={{ marginBottom: '1rem' }}>
+            <div className="search-wrapper" style={{ flex: 2 }}>
+              <Search size={16} />
+              <input 
+                className="input-field" 
+                placeholder="Search slot number or assigned device ID..." 
+                value={slotSearch}
+                onChange={e => setSlotSearch(e.target.value)}
+              />
+            </div>
             <select 
               className="filter-select"
-              value={selectedDeviceId}
-              onChange={e => setSelectedDeviceId(e.target.value)}
-              style={{ width: '100%', borderColor: 'rgba(168, 85, 247, 0.2)' }}
+              value={slotStatusFilter}
+              onChange={e => setSlotStatusFilter(e.target.value)}
             >
-              <option value="">-- Choose registered device --</option>
-              {unassignedDevices.length === 0 ? (
-                <option disabled value="">No unassigned devices in inventory</option>
-              ) : (
-                unassignedDevices.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.id})
-                  </option>
-                ))
-              )}
+              <option value="All">All Statuses</option>
+              <option value="Empty">Empty Only</option>
+              <option value="Occupied">Occupied Only</option>
             </select>
-            {unassignedDevices.length === 0 && (
-              <p style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.35rem', lineHeight: '1.3' }}>
-                💡 register physical sensors in the <span style={{ color: 'var(--primary-color)', cursor: 'pointer', textDecoration: 'underline' }} onClick={() => navigate('/')}>Global Overview</span> inventory first.
+          </div>
+
+          {/* Slots Table */}
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Slot Number</th>
+                <th>Status</th>
+                <th>Assigned Device</th>
+                <th>Distance</th>
+                <th>Last Seen</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredSlots.length === 0 ? (
+                <tr>
+                  <td colSpan="6">
+                    <div className="empty-message">
+                      {slots.length === 0 
+                        ? `No slots configured for ${client?.name || clientId} yet. Click "+ Add Slot" above to create one.` 
+                        : 'No slots match the search query.'}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filteredSlots.map(s => {
+                  const isOcc = Number(s.status) === 1;
+                  const dist = (s.distance !== undefined && s.distance !== null && s.distance !== '—' && s.distance !== '') ? `${s.distance} mm` : '—';
+                  const timeStr = s.last_seen ? new Date(s.last_seen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+
+                  return (
+                    <tr key={s.id || s.slot_number}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.95rem' }}>
+                        {s.slot_number}
+                      </td>
+                      <td>
+                        <button
+                          onClick={() => handleToggleSlotStatus(s)}
+                          className={`badge ${isOcc ? 'occupied' : 'empty'}`}
+                          style={{ cursor: 'pointer', border: 'none', textAlign: 'left', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                          title="Click to manually toggle status"
+                        >
+                          {isOcc ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
+                          {s.label || (isOcc ? 'Occupied' : 'Empty')}
+                        </button>
+                      </td>
+                      <td>
+                        {s.device_id ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <span 
+                              className="badge" 
+                              style={{ 
+                                fontFamily: 'var(--font-mono)', 
+                                fontSize: '0.78rem', 
+                                color: '#a855f7', 
+                                background: 'rgba(168, 85, 247, 0.08)', 
+                                borderColor: 'rgba(168, 85, 247, 0.25)', 
+                                padding: '0.25rem 0.55rem' 
+                              }}
+                            >
+                              <Cpu size={12} style={{ marginRight: '0.25rem' }} />
+                              {s.device_id}
+                            </span>
+                            <button 
+                              className="btn-icon" 
+                              onClick={() => handleQuickUnassignSlotDevice(s)} 
+                              title="Unassign device from this slot"
+                              style={{ color: '#ef4444' }}
+                            >
+                              <Unlink size={13} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                              Unassigned
+                            </span>
+                            <button 
+                              className="btn-icon" 
+                              onClick={() => handleOpenEditSlotModal(s)}
+                              title="Assign a device to this slot"
+                              style={{ color: 'var(--primary-accent)' }}
+                            >
+                              <Link size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ fontFamily: 'var(--font-mono)' }}>{dist}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                        {timeStr}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                          <button 
+                            className="btn-icon" 
+                            onClick={() => handleOpenEditSlotModal(s)} 
+                            title="Edit Slot"
+                          >
+                            <Edit2 size={15} />
+                          </button>
+                          <button 
+                            className="btn-icon btn-danger-text" 
+                            onClick={() => handleDeleteSlot(s)} 
+                            title="Delete Slot"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 3: DEVICES MANAGEMENT                                */}
+      {/* ======================================================== */}
+      {activeTab === 'devices' && (
+        <div className="panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '1rem' }}>
+            <div>
+              <h2 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                Devices Assigned to {client?.name || clientId}
+              </h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: '0.2rem 0 0' }}>
+                Total: <strong>{totalDevicesCount}</strong> devices &nbsp;|&nbsp; 
+                Active: <span style={{ color: '#16a34a', fontWeight: 600 }}>{activeDevicesCount}</span> &nbsp;|&nbsp; 
+                Inactive: <span style={{ color: 'var(--text-secondary)' }}>{inactiveDevicesCount}</span>
               </p>
-            )}
-          </div>
-          <button className="btn btn-primary" style={{ width: '100%', background: '#a855f7', borderColor: '#a855f7' }} onClick={handleAddSlot}>
-            <Plus size={16} /> Deploy Sensor to Slot
-          </button>
-        </div>
+            </div>
 
-        <div className="panel" style={{ flex: 2, marginBottom: 0 }}>
-          <div className="panel-title">
-            <Radio size={16} /> Live Monitor Control
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button 
+                className="btn btn-secondary" 
+                onClick={handleOpenAssignExistingModal}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}
+              >
+                <Link size={15} /> Assign Existing Device ({unassignedDevices.length} available)
+              </button>
+              <button 
+                className="btn btn-primary" 
+                onClick={handleOpenRegisterDeviceModal}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}
+              >
+                <Plus size={15} /> Register Device
+              </button>
+            </div>
           </div>
-          <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1.5rem', lineHeight: '1.5' }}>
-            The parking monitor establishes a real-time connection to the global telemetry broker. You can force-disconnect this client's public dashboard if maintenance is required.
-          </p>
-          <div className="form-row" style={{ marginBottom: 0 }}>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleSaveAndConnect} disabled={isLoading || status === 'Connected'}>
-              {isLoading ? 'Connecting...' : status === 'Connected' ? 'Live Connection Active' : 'Activate Live Monitor'}
-            </button>
-            <button className="btn btn-secondary" style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.2)' }} onClick={handleDisconnect} disabled={status === 'Disconnected'}>
-              Disconnect Monitor
-            </button>
-          </div>
-        </div>
-      </div>
 
-      <div className="panel" style={{ marginTop: '1.5rem' }}>
-        <div className="panel-title">
-          <Activity size={16} /> Event Log
+          {/* Search & Filter */}
+          <div className="filter-bar" style={{ marginBottom: '1rem' }}>
+            <div className="search-wrapper" style={{ flex: 2 }}>
+              <Search size={16} />
+              <input 
+                className="input-field" 
+                placeholder="Search device ID, name, or assigned slot..." 
+                value={deviceSearch}
+                onChange={e => setDeviceSearch(e.target.value)}
+              />
+            </div>
+            <select 
+              className="filter-select"
+              value={deviceStatusFilter}
+              onChange={e => setDeviceStatusFilter(e.target.value)}
+            >
+              <option value="All">All Statuses</option>
+              <option value="Active">Active Only</option>
+              <option value="Inactive">Inactive Only</option>
+            </select>
+          </div>
+
+          {/* Devices Table */}
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Device ID</th>
+                <th>Device Name</th>
+                <th>Sensor Type</th>
+                <th>Status</th>
+                <th>Assigned Slot</th>
+                <th>Last Ping</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredDevices.length === 0 ? (
+                <tr>
+                  <td colSpan="7">
+                    <div className="empty-message">
+                      {devices.length === 0 
+                        ? `No hardware devices assigned to ${client?.name || clientId}. Click "Register Device" or "Assign Existing Device" to add one.` 
+                        : 'No devices match the search query.'}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filteredDevices.map(d => {
+                  const isActive = d.status === 'Active';
+                  const pingTime = d.last_ping ? new Date(d.last_ping).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+
+                  return (
+                    <tr key={d.id}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: '0.92rem' }}>
+                        {d.id}
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{d.name || 'Unnamed Sensor'}</td>
+                      <td style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>{d.type || 'Ultrasonic Slot Sensor'}</td>
+                      <td>
+                        <span className={`badge ${isActive ? 'empty' : 'neutral'}`}>
+                          <span style={{ 
+                            width: 6, 
+                            height: 6, 
+                            borderRadius: '50%', 
+                            background: isActive ? '#10b981' : '#94a3b8',
+                            display: 'inline-block',
+                            marginRight: 4
+                          }}></span>
+                          {d.status || 'Active'}
+                        </span>
+                      </td>
+                      <td>
+                        {d.assigned_slot ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <span 
+                              className="badge" 
+                              style={{ 
+                                fontFamily: 'var(--font-mono)', 
+                                fontWeight: 700, 
+                                fontSize: '0.8rem', 
+                                color: 'var(--primary-accent)', 
+                                background: 'rgba(59, 130, 246, 0.08)', 
+                                borderColor: 'rgba(59, 130, 246, 0.25)', 
+                                padding: '0.25rem 0.55rem' 
+                              }}
+                            >
+                              <CarFront size={12} style={{ marginRight: '0.25rem' }} />
+                              {d.assigned_slot}
+                            </span>
+                            <button 
+                              className="btn-icon" 
+                              onClick={() => handleUnassignDeviceFromSlot(d)} 
+                              title="Unassign device from slot"
+                              style={{ color: '#ef4444' }}
+                            >
+                              <Unlink size={13} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                              Unassigned
+                            </span>
+                            <button 
+                              className="btn-icon" 
+                              onClick={() => handleOpenEditDeviceModal(d)} 
+                              title="Assign to a slot"
+                              style={{ color: 'var(--primary-accent)' }}
+                            >
+                              <Link size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                        {pingTime}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                          <button 
+                            className="btn-icon" 
+                            onClick={() => handleOpenEditDeviceModal(d)} 
+                            title="Edit Device / Change Slot"
+                          >
+                            <Edit2 size={15} />
+                          </button>
+                          <button 
+                            className="btn-icon" 
+                            onClick={() => handleUnassignDeviceFromClient(d)} 
+                            title="Unassign from Client (Move to Unassigned Inventory)"
+                            style={{ color: '#f59e0b' }}
+                          >
+                            <Unlink size={15} />
+                          </button>
+                          <button 
+                            className="btn-icon btn-danger-text" 
+                            onClick={() => handleDeleteDevice(d)} 
+                            title="Permanently Delete Device"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
-        <ul className="log-list">
-          {logs.length === 0 ? (
-            <div className="empty-message">No events yet</div>
-          ) : (
-            logs.map((log) => (
-              <li key={log.id} className="log-item">
-                <span className="l-slot">{log.slotId}</span>
-                <span className={`l-event ${log.isOcc ? 'occ' : 'emp'}`}>{log.label}</span>
-                <span className="l-dist">{log.dist !== '—' ? `${log.dist} mm` : '—'}</span>
-                <span className="l-time">{log.time}</span>
-              </li>
-            ))
-          )}
-        </ul>
-      </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: ADD SLOT                                          */}
+      {/* ======================================================== */}
+      {isAddSlotModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Add Slot for {client?.name || clientId}</h3>
+              <button className="modal-close" onClick={() => setIsAddSlotModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAddSlot} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Slot ID / Slot Number *</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  placeholder="e.g. A1, A2, B01" 
+                  value={slotFormNumber}
+                  onChange={e => setSlotFormNumber(e.target.value)}
+                  style={{ textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Assign Hardware Device (Optional)</label>
+                <select 
+                  className="filter-select"
+                  value={slotFormDevice}
+                  onChange={e => setSlotFormDevice(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">-- None (Unassigned) --</option>
+                  
+                  {/* Current client's devices not assigned to other slots */}
+                  {devices.length > 0 && (
+                    <optgroup label={`${client?.name || clientId}'s Devices`}>
+                      {devices.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.id}) {d.assigned_slot ? `[Currently: ${d.assigned_slot}]` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+
+                  {/* Unassigned devices from inventory */}
+                  {unassignedDevices.length > 0 && (
+                    <optgroup label="Unassigned Inventory Devices">
+                      {unassignedDevices.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              <div className="auth-field-group">
+                <label>Initial Status</label>
+                <select 
+                  className="filter-select"
+                  value={slotFormStatus}
+                  onChange={e => setSlotFormStatus(Number(e.target.value))}
+                  style={{ width: '100%' }}
+                >
+                  <option value={0}>Empty (0)</option>
+                  <option value={1}>Occupied (1)</option>
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsAddSlotModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  <Plus size={16} /> Create Slot
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: EDIT SLOT                                         */}
+      {/* ======================================================== */}
+      {isEditSlotModalOpen && editingSlot && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Edit Slot: {editingSlot.slot_number}</h3>
+              <button className="modal-close" onClick={() => setIsEditSlotModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditSlot} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Slot Number / ID *</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={slotFormNumber}
+                  onChange={e => setSlotFormNumber(e.target.value)}
+                  style={{ textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Assigned Device</label>
+                <select 
+                  className="filter-select"
+                  value={slotFormDevice}
+                  onChange={e => setSlotFormDevice(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">-- None (Unassigned) --</option>
+                  {devices.length > 0 && (
+                    <optgroup label={`${client?.name || clientId}'s Devices`}>
+                      {devices.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.id}) {d.assigned_slot && d.assigned_slot !== editingSlot.slot_number ? `[Slot: ${d.assigned_slot}]` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {unassignedDevices.length > 0 && (
+                    <optgroup label="Available Inventory Devices">
+                      {unassignedDevices.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              <div className="auth-field-group">
+                <label>Status</label>
+                <select 
+                  className="filter-select"
+                  value={slotFormStatus}
+                  onChange={e => setSlotFormStatus(Number(e.target.value))}
+                  style={{ width: '100%' }}
+                >
+                  <option value={0}>Empty (0)</option>
+                  <option value={1}>Occupied (1)</option>
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditSlotModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: REGISTER NEW DEVICE                               */}
+      {/* ======================================================== */}
+      {isRegisterDeviceModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Register Device for {client?.name || clientId}</h3>
+              <button className="modal-close" onClick={() => setIsRegisterDeviceModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRegisterDevice} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Device ID * (Hardware Identifier)</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  placeholder="e.g. ESP32_PRO_02" 
+                  value={deviceFormId}
+                  onChange={e => setDeviceFormId(e.target.value)}
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Device Name *</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  placeholder="e.g. ICEM Parking Sensor" 
+                  value={deviceFormName}
+                  onChange={e => setDeviceFormName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Sensor Type</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={deviceFormType}
+                  onChange={e => setDeviceFormType(e.target.value)}
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Initial Slot Assignment (Optional)</label>
+                <select 
+                  className="filter-select"
+                  value={deviceFormSlot}
+                  onChange={e => setDeviceFormSlot(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">-- None (Unassigned) --</option>
+                  {slots.map(s => (
+                    <option key={s.id || s.slot_number} value={s.slot_number}>
+                      {s.slot_number} {s.device_id ? `(Current device: ${s.device_id})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="auth-field-group">
+                <label>Device Status</label>
+                <select 
+                  className="filter-select"
+                  value={deviceFormStatus}
+                  onChange={e => setDeviceFormStatus(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsRegisterDeviceModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  <Plus size={16} /> Register Device
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: ASSIGN EXISTING DEVICE                            */}
+      {/* ======================================================== */}
+      {isAssignExistingModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Assign Device to {client?.name || clientId}</h3>
+              <button className="modal-close" onClick={() => setIsAssignExistingModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAssignExisting} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Select Unassigned Hardware Device *</label>
+                <select 
+                  className="filter-select"
+                  value={selectedExistingDeviceId}
+                  onChange={e => setSelectedExistingDeviceId(e.target.value)}
+                  style={{ width: '100%' }}
+                  required
+                >
+                  <option value="">-- Choose device from inventory --</option>
+                  {unassignedDevices.length === 0 ? (
+                    <option disabled value="">No unassigned devices in inventory</option>
+                  ) : (
+                    unassignedDevices.map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.id}) - {d.type}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="auth-field-group">
+                <label>Assign to Slot (Optional)</label>
+                <select 
+                  className="filter-select"
+                  value={deviceFormSlot}
+                  onChange={e => setDeviceFormSlot(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">-- None (Unassigned) --</option>
+                  {slots.map(s => (
+                    <option key={s.id || s.slot_number} value={s.slot_number}>
+                      {s.slot_number} {s.device_id ? `(Current device: ${s.device_id})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsAssignExistingModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={unassignedDevices.length === 0}>
+                  <Link size={16} /> Assign to Client
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: EDIT DEVICE                                       */}
+      {/* ======================================================== */}
+      {isEditDeviceModalOpen && editingDevice && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Edit Device: {editingDevice.id}</h3>
+              <button className="modal-close" onClick={() => setIsEditDeviceModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditDevice} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Device ID</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={editingDevice.id} 
+                  disabled 
+                  style={{ opacity: 0.7, fontFamily: 'var(--font-mono)' }} 
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Device Name *</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={deviceFormName}
+                  onChange={e => setDeviceFormName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Sensor Type</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={deviceFormType}
+                  onChange={e => setDeviceFormType(e.target.value)}
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Assigned Slot</label>
+                <select 
+                  className="filter-select"
+                  value={deviceFormSlot}
+                  onChange={e => setDeviceFormSlot(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="">-- None (Unassigned) --</option>
+                  {slots.map(s => (
+                    <option key={s.id || s.slot_number} value={s.slot_number}>
+                      {s.slot_number} {s.device_id && s.device_id !== editingDevice.id ? `(Current device: ${s.device_id})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="auth-field-group">
+                <label>Device Status</label>
+                <select 
+                  className="filter-select"
+                  value={deviceFormStatus}
+                  onChange={e => setDeviceFormStatus(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditDeviceModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: EDIT CLIENT INFO                                  */}
+      {/* ======================================================== */}
+      {isEditClientModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title">Edit Client Information</h3>
+              <button className="modal-close" onClick={() => setIsEditClientModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveClientDetails} className="auth-form">
+              {modalError && (
+                <div className="auth-error">
+                  <AlertCircle size={16} /> {modalError}
+                </div>
+              )}
+
+              <div className="auth-field-group">
+                <label>Organization / Client Name *</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={clientFormName}
+                  onChange={e => setClientFormName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Login Email</label>
+                <input 
+                  type="email" 
+                  className="auth-input" 
+                  value={clientFormEmail}
+                  onChange={e => setClientFormEmail(e.target.value)}
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Phone Number</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={clientFormPhone}
+                  onChange={e => setClientFormPhone(e.target.value)}
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Location / Facility</label>
+                <input 
+                  type="text" 
+                  className="auth-input" 
+                  value={clientFormLocation}
+                  onChange={e => setClientFormLocation(e.target.value)}
+                />
+              </div>
+
+              <div className="auth-field-group">
+                <label>Access Status</label>
+                <select 
+                  className="filter-select"
+                  value={clientFormStatus}
+                  onChange={e => setClientFormStatus(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  <option value="Connected">Connected (Active)</option>
+                  <option value="Disabled">Disabled (Suspended)</option>
+                </select>
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsEditClientModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: RESET PASSWORD SUCCESS                            */}
+      {/* ======================================================== */}
+      {isResetPasswordModalOpen && resetSuccessData && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#16a34a' }}>
+                <CheckCircle2 size={20} /> Password Regenerated
+              </h3>
+              <button className="modal-close" onClick={() => setIsResetPasswordModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
+              The client login credentials have been updated in Supabase Auth. Provide these credentials to the client.
+            </p>
+
+            <div style={{ background: 'var(--bg-card)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--surface-border)', marginBottom: '1.25rem' }}>
+              <div style={{ marginBottom: '0.5rem', fontSize: '0.85rem' }}>
+                <strong>Login Email:</strong> <code style={{ fontFamily: 'var(--font-mono)' }}>{resetSuccessData.email}</code>
+              </div>
+              <div style={{ fontSize: '0.85rem' }}>
+                <strong>New Password:</strong> <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary-accent)', fontWeight: 600 }}>{resetSuccessData.new_password}</code>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button 
+                type="button" 
+                className="btn btn-secondary"
+                onClick={() => {
+                  navigator.clipboard.writeText(`Email: ${resetSuccessData.email}\nPassword: ${resetSuccessData.new_password}\nDashboard URL: ${userDashboardUrl}`);
+                  setCopiedResetCreds(true);
+                  setTimeout(() => setCopiedResetCreds(false), 2000);
+                }}
+              >
+                {copiedResetCreds ? <Check size={14} color="#16a34a" /> : <Copy size={14} />}
+                {copiedResetCreds ? 'Copied!' : 'Copy Credentials'}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setIsResetPasswordModalOpen(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
