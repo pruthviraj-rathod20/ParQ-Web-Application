@@ -30,7 +30,8 @@ import {
   Wifi,
   LayoutGrid,
   List,
-  Wrench
+  Wrench,
+  RefreshCw
 } from 'lucide-react';
 
 export default function ClientDetail() {
@@ -118,7 +119,8 @@ export default function ClientDetail() {
   const [deviceFormStatus, setDeviceFormStatus] = useState('Active');
   const [selectedExistingDeviceId, setSelectedExistingDeviceId] = useState('');
 
-  // Password reset modal
+  // Password reset modals
+  const [isConfirmResetModalOpen, setIsConfirmResetModalOpen] = useState(false);
   const [isResetPasswordModalOpen, setIsResetPasswordModalOpen] = useState(false);
   const [resetSuccessData, setResetSuccessData] = useState(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
@@ -622,23 +624,30 @@ export default function ClientDetail() {
     }
   };
 
-  const handleRegeneratePassword = async () => {
+  // Open Reset Password confirmation modal
+  const handleOpenResetPasswordModal = () => {
+    setIsConfirmResetModalOpen(true);
+  };
+
+  // Execute password reset after confirmation
+  const handleConfirmResetPassword = async () => {
     setIsResettingPassword(true);
     setResetSuccessData(null);
     try {
       const headers = await getAuthHeader();
-      const res = await fetch(`${API_URL}/clients/${clientId}/regenerate-password`, {
+      const res = await fetch(`${API_URL}/clients/${clientId}/reset-password`, {
         method: 'POST',
         headers
       });
 
       if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.error || 'Failed to regenerate credentials');
+        throw new Error(err.error || 'Failed to reset password');
       }
 
       const data = await res.json();
       setResetSuccessData(data);
+      setIsConfirmResetModalOpen(false);
       setIsResetPasswordModalOpen(true);
     } catch (err) {
       alert(`Error resetting password: ${err.message}`);
@@ -1139,11 +1148,11 @@ export default function ClientDetail() {
         <div style={{ display: 'flex', gap: '0.5rem' }}>
           <button 
             className="btn btn-secondary"
-            onClick={handleRegeneratePassword}
+            onClick={handleOpenResetPasswordModal}
             disabled={isResettingPassword}
-            style={{ padding: '0.5rem 0.85rem', fontSize: '0.82rem' }}
+            style={{ padding: '0.5rem 0.85rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
           >
-            <Key size={14} /> View / Reset Credentials
+            <Key size={14} /> Reset Password
           </button>
           <button 
             className="btn btn-secondary"
@@ -2413,6 +2422,72 @@ export default function ClientDetail() {
       )}
 
       {/* ======================================================== */}
+      {/* MODAL: RESET CLIENT PASSWORD CONFIRMATION                 */}
+      {/* ======================================================== */}
+      {isConfirmResetModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Key size={18} style={{ color: 'var(--primary-accent)' }} /> Reset Client Password?
+              </h3>
+              <button 
+                className="modal-close" 
+                onClick={() => setIsConfirmResetModalOpen(false)}
+                disabled={isResettingPassword}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ padding: '0.5rem 0' }}>
+              <div style={{ 
+                background: 'var(--bg-card)', 
+                border: '1px solid var(--surface-border)', 
+                borderRadius: '8px', 
+                padding: '0.85rem 1rem', 
+                marginBottom: '1rem' 
+              }}>
+                <div style={{ marginBottom: '0.4rem', fontSize: '0.85rem' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Client Name: </span>
+                  <strong>{client?.name || clientId}</strong>
+                </div>
+                <div style={{ fontSize: '0.85rem' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Client Email: </span>
+                  <code style={{ fontFamily: 'var(--font-mono)' }}>{client?.email || 'No email specified'}</code>
+                </div>
+              </div>
+
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: '1.5', marginBottom: '1.25rem' }}>
+                This will invalidate the client's current password and generate a new temporary password.
+              </p>
+
+              <div className="modal-footer" style={{ borderTop: 'none', padding: 0, display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                <button 
+                  type="button" 
+                  className="btn btn-secondary" 
+                  onClick={() => setIsConfirmResetModalOpen(false)}
+                  disabled={isResettingPassword}
+                >
+                  Cancel
+                </button>
+                <button 
+                  type="button" 
+                  className="btn btn-primary" 
+                  onClick={handleConfirmResetPassword}
+                  disabled={isResettingPassword}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                >
+                  {isResettingPassword ? <RefreshCw size={14} className="animate-spin" /> : <Key size={14} />}
+                  {isResettingPassword ? 'Resetting...' : 'Reset Password'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
       {/* MODAL: RESET PASSWORD SUCCESS                            */}
       {/* ======================================================== */}
       {isResetPasswordModalOpen && resetSuccessData && (
@@ -2420,42 +2495,101 @@ export default function ClientDetail() {
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
             <div className="modal-header">
               <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#16a34a' }}>
-                <CheckCircle2 size={20} /> Password Regenerated
+                <CheckCircle2 size={20} /> Password Reset Successfully
               </h3>
-              <button className="modal-close" onClick={() => setIsResetPasswordModalOpen(false)}>
+              <button 
+                className="modal-close" 
+                onClick={() => {
+                  setIsResetPasswordModalOpen(false);
+                  setResetSuccessData(null);
+                }}
+              >
                 <X size={18} />
               </button>
             </div>
 
-            <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-              The client login credentials have been updated in Supabase Auth. Provide these credentials to the client.
-            </p>
+            <div style={{ padding: '0.5rem 0' }}>
+              <div style={{ 
+                background: 'var(--bg-card)', 
+                padding: '1.25rem', 
+                borderRadius: '10px', 
+                border: '1px solid var(--surface-border)', 
+                marginBottom: '1rem', 
+                display: 'flex', 
+                flexDirection: 'column', 
+                gap: '1rem' 
+              }}>
+                <div>
+                  <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                    Login Email:
+                  </div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+                    {resetSuccessData.email}
+                  </div>
+                </div>
 
-            <div style={{ background: 'var(--bg-card)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--surface-border)', marginBottom: '1.25rem' }}>
-              <div style={{ marginBottom: '0.5rem', fontSize: '0.85rem' }}>
-                <strong>Login Email:</strong> <code style={{ fontFamily: 'var(--font-mono)' }}>{resetSuccessData.email}</code>
+                <div>
+                  <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                    New Temporary Password:
+                  </div>
+                  <div style={{ 
+                    fontFamily: 'var(--font-mono)', 
+                    fontSize: '1.15rem', 
+                    fontWeight: 700, 
+                    color: '#22c55e', 
+                    background: 'var(--surface-color)', 
+                    padding: '0.5rem 0.75rem', 
+                    borderRadius: '6px', 
+                    border: '1px solid var(--surface-border)',
+                    letterSpacing: '0.05em' 
+                  }}>
+                    {resetSuccessData.new_password}
+                  </div>
+                </div>
               </div>
-              <div style={{ fontSize: '0.85rem' }}>
-                <strong>New Password:</strong> <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary-accent)', fontWeight: 600 }}>{resetSuccessData.new_password}</code>
-              </div>
-            </div>
 
-            <div className="modal-footer">
-              <button 
-                type="button" 
-                className="btn btn-secondary"
-                onClick={() => {
-                  navigator.clipboard.writeText(`Email: ${resetSuccessData.email}\nPassword: ${resetSuccessData.new_password}\nDashboard URL: ${userDashboardUrl}`);
-                  setCopiedResetCreds(true);
-                  setTimeout(() => setCopiedResetCreds(false), 2000);
-                }}
-              >
-                {copiedResetCreds ? <Check size={14} color="#16a34a" /> : <Copy size={14} />}
-                {copiedResetCreds ? 'Copied!' : 'Copy Credentials'}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={() => setIsResetPasswordModalOpen(false)}>
-                Done
-              </button>
+              <div style={{ 
+                background: 'rgba(234, 179, 8, 0.1)', 
+                border: '1px solid rgba(234, 179, 8, 0.3)', 
+                borderRadius: '8px', 
+                padding: '0.75rem 1rem', 
+                color: '#eab308', 
+                fontSize: '0.85rem', 
+                fontWeight: 500, 
+                display: 'flex', 
+                alignItems: 'center', 
+                gap: '0.5rem',
+                marginBottom: '1.25rem'
+              }}>
+                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <span>Save or copy this password now. It will not be shown again.</span>
+              </div>
+
+              <div className="modal-footer" style={{ borderTop: 'none', padding: 0, display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                <button 
+                  type="button" 
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const text = `Login Email:\n${resetSuccessData.email}\n\nNew Temporary Password:\n${resetSuccessData.new_password}\n\nClient Dashboard URL:\n${userDashboardUrl}`;
+                    navigator.clipboard.writeText(text);
+                    setCopiedResetCreds(true);
+                    setTimeout(() => setCopiedResetCreds(false), 2000);
+                  }}
+                >
+                  {copiedResetCreds ? <Check size={14} color="#16a34a" /> : <Copy size={14} />}
+                  {copiedResetCreds ? 'Copied!' : 'Copy Credentials'}
+                </button>
+                <button 
+                  type="button" 
+                  className="btn btn-primary" 
+                  onClick={() => {
+                    setIsResetPasswordModalOpen(false);
+                    setResetSuccessData(null);
+                  }}
+                >
+                  Done
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -310,13 +310,13 @@ export default function Clients() {
     }
   };
 
-  // Handle password regeneration
+  // Handle password reset
   const handleRegeneratePassword = async () => {
     if (!resetModalClient) return;
     setIsResetting(true);
     try {
       const authHeader = await getAuthHeader();
-      const res = await fetch(`${API_URL}/clients/${resetModalClient.id}/regenerate-password`, {
+      const res = await fetch(`${API_URL}/clients/${resetModalClient.id}/reset-password`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -324,7 +324,7 @@ export default function Clients() {
         }
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to regenerate password.');
+      if (!res.ok) throw new Error(data.error || 'Failed to reset password.');
       setResetSuccessData(data);
     } catch (err) {
       alert(`Error: ${err.message}`);
@@ -469,7 +469,7 @@ export default function Clients() {
                         {/* Reset Password */}
                         <button 
                           className="btn-icon" 
-                          title="View / Reset Password"
+                          title="Reset Password"
                           onClick={() => {
                             setResetModalClient(client);
                             setResetSuccessData(null);
@@ -794,6 +794,23 @@ export default function Clients() {
             </div>
 
             <div style={{ 
+              background: 'rgba(234, 179, 8, 0.1)', 
+              border: '1px solid rgba(234, 179, 8, 0.3)', 
+              borderRadius: '8px', 
+              padding: '0.75rem 1rem', 
+              color: '#eab308', 
+              fontSize: '0.85rem', 
+              fontWeight: 500, 
+              display: 'flex', 
+              alignItems: 'center', 
+              gap: '0.5rem',
+              marginTop: '1.25rem'
+            }}>
+              <AlertCircle size={16} style={{ flexShrink: 0 }} />
+              <span>Save this password. It will not be shown again.</span>
+            </div>
+
+            <div style={{ 
               display: 'flex', 
               flexDirection: 'column', 
               gap: '0.5rem', 
@@ -802,25 +819,15 @@ export default function Clients() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <button 
                   className="btn btn-secondary"
-                  onClick={() => copyToClipboard(successModalData.dashboardUrl, setCopiedUrl)}
-                >
-                  {copiedUrl ? <Check size={16} style={{ color: '#22c55e' }} /> : <Copy size={16} />}
-                  {copiedUrl ? 'Copied URL!' : 'Copy Link'}
-                </button>
-
-                <button 
-                  className="btn btn-secondary"
                   onClick={() => {
-                    const text = `ParQ Client Portal\nURL: ${successModalData.dashboardUrl}\nEmail: ${successModalData.email}\nPassword: ${successModalData.password}`;
+                    const text = `Client Name: ${successModalData.name}\nLogin Email: ${successModalData.email}\nInitial Password: ${successModalData.password}\nClient Dashboard URL: ${successModalData.dashboardUrl}`;
                     copyToClipboard(text, setCopiedCredentials);
                   }}
                 >
                   {copiedCredentials ? <Check size={16} style={{ color: '#22c55e' }} /> : <Copy size={16} />}
-                  {copiedCredentials ? 'Copied Creds!' : 'Copy Details'}
+                  {copiedCredentials ? 'Copied!' : 'Copy Credentials'}
                 </button>
-              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <a 
                   href={successModalData.dashboardUrl} 
                   target="_blank" 
@@ -830,44 +837,83 @@ export default function Clients() {
                 >
                   <ExternalLink size={16} style={{ marginRight: '0.4rem' }} /> Open Dashboard
                 </a>
-
-                <button 
-                  className="btn btn-secondary"
-                  onClick={() => setSuccessModalData(null)}
-                >
-                  Done
-                </button>
               </div>
+
+              <button 
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSuccessModalData(null);
+                  setFormPassword('');
+                }}
+              >
+                Done
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {/* ======================================================= */}
-      {/* Password Reset / Regeneration Modal (Requirement #19)   */}
+      {/* Password Reset Confirmation & Success Modal             */}
       {/* ======================================================= */}
       {resetModalClient && (
         <div className="modal-overlay">
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Regenerate Password</h3>
-              <button className="modal-close" onClick={() => setResetModalClient(null)}>
+              <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: resetSuccessData ? '#16a34a' : 'inherit' }}>
+                {resetSuccessData ? (
+                  <>
+                    <ShieldCheck size={20} /> Password Reset Successfully
+                  </>
+                ) : (
+                  <>
+                    <Key size={18} style={{ color: 'var(--primary-accent)' }} /> Reset Client Password?
+                  </>
+                )}
+              </h3>
+              <button 
+                className="modal-close" 
+                onClick={() => {
+                  setResetModalClient(null);
+                  setResetSuccessData(null);
+                }}
+                disabled={isResetting}
+              >
                 <X size={18} />
               </button>
             </div>
 
             {!resetSuccessData ? (
               <div style={{ padding: '0.5rem 0' }}>
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginBottom: '1rem' }}>
-                  Generate a new temporary password for <strong>{resetModalClient.name}</strong> ({resetModalClient.email || resetModalClient.id}). 
-                  The previous password will immediately stop working.
+                <div style={{ 
+                  background: 'var(--bg-card)', 
+                  border: '1px solid var(--surface-border)', 
+                  borderRadius: '8px', 
+                  padding: '0.85rem 1rem', 
+                  marginBottom: '1rem' 
+                }}>
+                  <div style={{ marginBottom: '0.4rem', fontSize: '0.85rem' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Client Name: </span>
+                    <strong>{resetModalClient.name}</strong>
+                  </div>
+                  <div style={{ fontSize: '0.85rem' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Client Email: </span>
+                    <code style={{ fontFamily: 'var(--font-mono)' }}>{resetModalClient.email || resetModalClient.id}</code>
+                  </div>
+                </div>
+
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: '1.5', marginBottom: '1.25rem' }}>
+                  This will invalidate the client's current password and generate a new temporary password.
                 </p>
 
-                <div className="modal-footer" style={{ borderTop: 'none', padding: 0 }}>
+                <div className="modal-footer" style={{ borderTop: 'none', padding: 0, display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
                   <button 
                     type="button" 
                     className="btn btn-secondary" 
-                    onClick={() => setResetModalClient(null)}
+                    onClick={() => {
+                      setResetModalClient(null);
+                      setResetSuccessData(null);
+                    }}
                     disabled={isResetting}
                   >
                     Cancel
@@ -877,9 +923,10 @@ export default function Clients() {
                     className="btn btn-primary" 
                     onClick={handleRegeneratePassword}
                     disabled={isResetting}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
                   >
-                    {isResetting ? <RefreshCw size={16} className="animate-spin" /> : <Key size={16} />}
-                    {isResetting ? 'Regenerating...' : 'Generate New Password'}
+                    {isResetting ? <RefreshCw size={14} className="animate-spin" /> : <Key size={14} />}
+                    {isResetting ? 'Resetting...' : 'Reset Password'}
                   </button>
                 </div>
               </div>
@@ -889,40 +936,78 @@ export default function Clients() {
                   background: 'var(--bg-card)', 
                   border: '1px solid var(--surface-border)', 
                   borderRadius: '10px', 
-                  padding: '1rem',
-                  marginBottom: '1rem'
+                  padding: '1.25rem',
+                  marginBottom: '1rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '1rem'
                 }}>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
-                    New Temporary Password:
+                  <div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.25rem' }}>
+                      Login Email:
+                    </div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+                      {resetSuccessData.email}
+                    </div>
                   </div>
-                  <div style={{ 
-                    fontFamily: 'var(--font-mono)', 
-                    fontSize: '1.1rem', 
-                    fontWeight: 700, 
-                    color: '#22c55e', 
-                    margin: '0.5rem 0' 
-                  }}>
-                    {resetSuccessData.new_password}
-                  </div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    Share this password with the client. It will not be shown again.
+
+                  <div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.25rem' }}>
+                      New Temporary Password:
+                    </div>
+                    <div style={{ 
+                      fontFamily: 'var(--font-mono)', 
+                      fontSize: '1.15rem', 
+                      fontWeight: 700, 
+                      color: '#22c55e', 
+                      background: 'var(--surface-color)',
+                      padding: '0.5rem 0.75rem',
+                      borderRadius: '6px',
+                      border: '1px solid var(--surface-border)',
+                      letterSpacing: '0.05em' 
+                    }}>
+                      {resetSuccessData.new_password}
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                <div style={{ 
+                  background: 'rgba(234, 179, 8, 0.1)', 
+                  border: '1px solid rgba(234, 179, 8, 0.3)', 
+                  borderRadius: '8px', 
+                  padding: '0.75rem 1rem', 
+                  color: '#eab308', 
+                  fontSize: '0.85rem', 
+                  fontWeight: 500, 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  gap: '0.5rem',
+                  marginBottom: '1.25rem'
+                }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  <span>Save or copy this password now. It will not be shown again.</span>
+                </div>
+
+                <div className="modal-footer" style={{ borderTop: 'none', padding: 0, display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
                   <button 
+                    type="button"
                     className="btn btn-secondary"
                     onClick={() => {
-                      const text = `ParQ Login Credentials for ${resetModalClient.name}\nEmail: ${resetSuccessData.email}\nNew Password: ${resetSuccessData.new_password}`;
+                      const clientUrl = `${userDashboardBase}/client/${resetModalClient.dashboard_key || resetModalClient.id}`;
+                      const text = `Login Email:\n${resetSuccessData.email}\n\nNew Temporary Password:\n${resetSuccessData.new_password}\n\nClient Dashboard URL:\n${clientUrl}`;
                       copyToClipboard(text, setCopiedResetCreds);
                     }}
                   >
-                    {copiedResetCreds ? <Check size={16} style={{ color: '#22c55e' }} /> : <Copy size={16} />}
-                    {copiedResetCreds ? 'Copied!' : 'Copy New Credentials'}
+                    {copiedResetCreds ? <Check size={14} style={{ color: '#22c55e' }} /> : <Copy size={14} />}
+                    {copiedResetCreds ? 'Copied!' : 'Copy Credentials'}
                   </button>
                   <button 
+                    type="button"
                     className="btn btn-primary" 
-                    onClick={() => setResetModalClient(null)}
+                    onClick={() => {
+                      setResetModalClient(null);
+                      setResetSuccessData(null);
+                    }}
                   >
                     Done
                   </button>
