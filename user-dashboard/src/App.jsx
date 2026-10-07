@@ -809,10 +809,6 @@ function ClientDashboardView({ overrideKey }) {
           <div className="summary-label">Occupied</div>
           <div className="summary-value val-occupied">{occupiedSlots}</div>
         </div>
-        <div className="summary-card">
-          <div className="summary-label">Maintenance</div>
-          <div className="summary-value val-maint">{maintenanceSlots}</div>
-        </div>
       </div>
 
       {/* Live Slot Grid Display */}
