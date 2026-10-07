@@ -815,8 +815,8 @@ app.post('/api/clients', requireAdmin, async (req, res) => {
   }
 });
 
-// Regenerate Client Password (Admin only)
-app.post('/api/clients/:id/regenerate-password', requireAdmin, async (req, res) => {
+// Reset / Regenerate Client Password (Admin only)
+const handleResetClientPassword = async (req, res) => {
   const { id } = req.params;
   try {
     let clientEmail = null;
@@ -874,7 +874,8 @@ app.post('/api/clients/:id/regenerate-password', requireAdmin, async (req, res) 
 
       return res.json({
         success: true,
-        message: 'Password regenerated successfully.',
+        message: 'Password reset successfully.',
+        client_name: client.name,
         email: clientEmail,
         new_password: newPassword
       });
@@ -882,17 +883,23 @@ app.post('/api/clients/:id/regenerate-password', requireAdmin, async (req, res) 
       const client = mockClients.find(c => c.id === id);
       if (!client) return res.status(404).json({ error: 'Client not found.' });
       const newPassword = 'Pq@' + crypto.randomBytes(4).toString('hex');
+      client.initial_password = newPassword;
       return res.json({
         success: true,
+        message: 'Password reset successfully.',
+        client_name: client.name,
         email: client.email || 'client@parq.local',
         new_password: newPassword
       });
     }
   } catch (err) {
-    console.error('Password regeneration error:', err);
+    console.error('Password reset error:', err);
     res.status(500).json({ error: err.message });
   }
-});
+};
+
+app.post('/api/clients/:id/reset-password', requireAdmin, handleResetClientPassword);
+app.post('/api/clients/:id/regenerate-password', requireAdmin, handleResetClientPassword);
 
 // PUT Client (Admin only)
 app.put('/api/clients/:id', requireAdmin, async (req, res) => {
